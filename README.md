@@ -22,6 +22,11 @@ from Discord in real time and for archiving older channel history. The project
 supports direct attachments, linked files, source resolvers, filtering,
 deduplication, resumable history jobs, and a local configuration dashboard.
 
+The application is implemented in Rust in the repository root (`Cargo.toml`,
+`src/`, `assets/`). The earlier Go implementation is kept for reference under
+[`old/`](old/); it is no longer the primary build target but its Dockerfile and
+test suite remain available.
+
 > **Important:** Use a genuine Discord bot account and bot token. Automated
 > normal-user accounts (self-bots/user-bots) are not supported and can result
 > in account termination by Discord.
@@ -48,9 +53,11 @@ The canonical project repository, releases, and issue tracker are:
 - Secrets are masked in the GUI and blank secret fields preserve stored values.
 
 Supported source resolvers currently include direct file links, Discord
-attachments, Twitter/X, Instagram, Imgur, Streamable, Gfycat, Tistory, and
-Flickr. Logged-in source resolvers use unofficial integrations and may change
-when the provider changes its website or API.
+attachments, Twitter/X, Instagram, Imgur, Streamable, Gfycat, Tistory, Flickr,
+and Reddit. Twitter/X and Instagram links are only attempted when their
+optional service credentials are configured; Flickr can use an API key. These
+resolvers use public web endpoints and may change when a provider changes its
+website or API.
 
 ## Quick start
 
@@ -69,11 +76,13 @@ the required permissions.
 
 ### 2. Download a release
 
-Download the single Windows amd64 executable from the
+Download the Windows amd64 executable from the
 [latest GitHub release](https://github.com/Halo1211/discord-downloader-go-gui/releases/latest).
-Extract it to a dedicated application directory. Rename the executable to
-`discord-downloader-go-gui.exe` to use the commands below. Do not run the
-program from a directory containing unrelated personal files.
+Release assets are named
+`discord-downloader-<tag>-windows-amd64.exe`. Place the file in a dedicated
+application directory and rename it to `discord-downloader.exe` to use the
+commands below. Do not run the program from a directory containing unrelated
+personal files.
 
 ### 3. Configure the bot
 
@@ -84,7 +93,7 @@ settings file with defaults when no settings file exists.
 On Windows, start the GUI executable from that directory:
 
 ```powershell
-.\discord-downloader-go-gui.exe
+.\discord-downloader.exe
 ```
 
 The dashboard listens on `127.0.0.1:7744` by default. Review the settings and
@@ -94,7 +103,7 @@ should start the runtime without a button press.
 For a headless or terminal-only deployment:
 
 ```powershell
-.\discord-downloader-go-gui.exe --no-gui
+.\discord-downloader.exe --no-gui
 ```
 
 The GUI can also be opened in the system browser with `--gui-browser`. Useful
@@ -108,15 +117,17 @@ options include `--gui-address=127.0.0.1:8899`, `--no-gui-open`, `--no-tray`,
 - [Commands Guide](docs/COMMANDS.md) — bot commands and history controls.
 - [History Guide](docs/HISTORY.md) — archive scans, checkpoints, cancellation, and recovery.
 - [Wiki hub](wiki/Home.md) — the complete guide set, including examples and troubleshooting.
-- [Architecture Map](ARCHITECTURE.md) — runtime flow, state boundaries, and persistence.
-- [Release Notes](RELEASE_NOTES.md) — changes in v1.0.1 and previous releases.
+- [Architecture Map](ARCHITECTURE.md) — Rust module flow, state boundaries, and persistence.
+- [Release Notes](RELEASE_NOTES.md) — release history and the Rust implementation note.
 
 ## Reliability and security defaults
 
 Real-time downloads use four workers and a queue of 256 items by default. Each
 response is limited to 512 MiB and follows at most five redirects. History
 downloads use four workers and persist resumable checkpoints under
-`cache/history/`. Signed Discord CDN query parameters are normalized for
+`cache/history/`. Download records are stored in a SQLite database at
+`database/downloads.sqlite3`; a one-time import reads legacy tiedot data if it
+is present. Signed Discord CDN query parameters are normalized for
 deduplication, so refreshed attachment URLs do not create duplicate records.
 
 The GUI binds only to loopback addresses, protects API calls with a random
@@ -126,19 +137,44 @@ and issue reports.
 
 ## Development
 
-Requirements: Go 1.24.1 or newer and a working C compiler only when your
-platform/toolchain requires one. Run the standard checks from the repository
-root:
+Requirements: a current stable Rust toolchain (the crate uses the 2024 edition)
+and, on Windows, the MSVC build tools plus the WebView2 runtime for the desktop
+shell. Run the standard checks from the repository root:
 
 ```powershell
-go test ./...
-go vet ./...
-go build ./...
+cargo check --locked --all-targets
+cargo test --locked --all-targets
+cargo clippy --locked --all-targets
+cargo build --release
 ```
 
-The GitHub Actions workflows run formatting, tests, vet, and builds for pushes
-and pull requests. A tag matching `v*` publishes one Windows amd64 executable,
-keeping the release download simple for the desktop GUI audience.
+The release binary is written to `target/release/discord-downloader.exe`. The
+dashboard HTML and logo are embedded from `assets/index.html` and
+`assets/logo.svg` at compile time.
+
+The GitHub Actions workflows run Clippy (non-blocking), `cargo check`, tests,
+and a build for pushes and pull requests. A tag matching `v*` publishes one
+Windows amd64 executable named `discord-downloader-<tag>-windows-amd64.exe`.
+
+### Archived Go implementation
+
+The Go version, including its Dockerfile, lives in [`old/`](old/). It requires Go
+1.24.1 or newer and can still be checked from that directory:
+
+```powershell
+cd old
+go test ./...
+go vet ./...
+$env:CGO_ENABLED = "0"; go build ./...
+```
+
+A Linux container image can be built from the archived Dockerfile:
+
+```powershell
+docker build -t discord-downloader-go-gui:legacy old
+```
+
+The CI workflow keeps the legacy Go job non-blocking.
 
 The project follows [Semantic Versioning](https://semver.org/) and
 [Conventional Commits](https://www.conventionalcommits.org/).

@@ -1,5 +1,47 @@
 # Release Notes
 
+The v1.0.0 and v1.0.1 notes below describe releases of the Go implementation
+that is now archived in [`old/`](old/). They are preserved as historical
+records. The maintained implementation at the repository root is Rust; its
+release workflow publishes one Windows amd64 asset named
+`discord-downloader-<tag>-windows-amd64.exe`. Add a new section here for each
+Rust release.
+
+## v3.0.0
+
+The first release of the Rust implementation. The Go sources are archived in
+`old/` as the behavioral specification. The GUI HTTP API, settings format, and
+release asset name are unchanged.
+
+### Changes
+
+- Rewrite the downloader, Discord bot, history scanner, database, and desktop
+  GUI in Rust.
+- Embed the program logo and product name in the Windows executable.
+- History commands now acknowledge queued jobs and post start, progress, and
+  completion status in Discord.
+- History targets and auto-history expand server, category, and `all` sources
+  to their channels.
+
+### Fixes
+
+- Archived forum threads are fetched again during history scans (the request
+  sent a malformed authorization header).
+- Block more internal network targets: IPv6 6to4, Teredo, and site-local
+  ranges, plus DNS-rebinding on resolver requests.
+- The desktop window no longer opens when automatic GUI opening is disabled.
+- Extension filters see `.jfif`/`.jpglarge` files as `.jpg`, as before.
+- Malformed `before`/`since` history filters are rejected instead of scanning
+  the whole channel.
+- `stats` requires a source with commands enabled; admin-channel command
+  prefixes apply only when no source matches.
+- Source-log filenames resolve every message placeholder, and unresolved
+  subfolders are kept when no fallback is configured.
+- Discord login retries after transient failures; permission checks fall back
+  to the API for uncached servers.
+- `Retry-After` accepts every HTTP date format; subfolder creation failures
+  are not retried.
+
 ## v1.0.1
 
 This maintenance update improves download, history, configuration, and GUI

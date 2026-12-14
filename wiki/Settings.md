@@ -1,9 +1,9 @@
 # Settings
 
 Settings are supported in JSON, JSONC, and YAML. The default base name is
-`settings`, so the application searches for `settings.json`, `settings.jsonc`,
-or `settings.yaml`/`settings.yml`. A positional base name or `--config` can
-select another file.
+`settings`, so the application searches for `settings.yaml`, `settings.yml`,
+`settings.jsonc`, or `settings.json` in that order. A positional base name or
+`--config` can select another file.
 
 ## Safe editing workflow
 
@@ -19,6 +19,8 @@ The GUI validates worker, queue, timeout, retry, file-size, history, and local
 GUI-address limits before writing. It writes through a temporary file, creates
 `settings.json.bak` when replacing an existing file, and masks secrets when
 reading them back. Leaving a masked secret blank preserves its stored value.
+Downloads are recorded in `database/downloads.sqlite3`; legacy tiedot data is
+imported once when present.
 
 ## Configuration hierarchy
 
@@ -68,7 +70,7 @@ of a broad global rule.
 
 | Setting | Default | Validation or effect |
 | --- | ---: | --- |
-| `guiAddress` | `127.0.0.1:7744` | Must remain a localhost/loopback address. |
+| `guiAddress` | `127.0.0.1:7744` | Must remain `localhost` or a loopback IP address. |
 | `guiAutoStart` | `false` | Manual Start is recommended for first run. |
 | `downloadWorkers` | `4` | 1–128. |
 | `downloadQueueSize` | `256` | At least the worker count; maximum 1,000,000. |

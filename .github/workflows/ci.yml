@@ -8,14 +8,41 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  rust:
+    name: Rust (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy
+        continue-on-error: true
+        run: cargo clippy --locked --all-targets
+      - name: Check
+        run: cargo check --locked --all-targets
+      # Skip desktop_gui_window_lifecycle: needs interactive WebView2, flaky locally.
+      - name: Test
+        run: cargo test --locked --all-targets -- --test-threads=1 --skip desktop_gui_window_lifecycle
+      - name: Build
+        run: cargo build --locked --all-targets
+
+  # Legacy Go implementation, kept non-blocking after the move to old/.
+  go-legacy:
+    name: Go legacy (old/)
     runs-on: ubuntu-latest
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: old
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: old/go.mod
           cache: true
+          cache-dependency-path: old/go.sum
       - name: Check formatting
         shell: bash
         run: test -z "$(gofmt -l .)"

@@ -1,9 +1,9 @@
 # Configuration Reference
 
-This page maps the configuration model in `config.go` to the behavior exposed
-by the GUI. Omitted values receive defaults. JSON and JSONC use quoted keys and
-backslashes escaped as `\\`; YAML uses the same field names without JSON
-punctuation.
+This page maps the configuration model in `src/config.rs` to the behavior
+exposed by the GUI. Omitted values receive defaults. JSON and JSONC use quoted
+keys and backslashes escaped as `\\`; YAML uses the same field names without
+JSON punctuation.
 
 ## File and path discovery
 
@@ -15,7 +15,7 @@ punctuation.
 | `overwriteTwitterPath` | Twitter/X session cache; default `cache/twitter.json`. |
 | `overwriteInstagramPath` | Instagram session cache; default `cache/instagram.json`. |
 | `overwriteConstantsPath` | Expanded constants cache; default `cache/constants.json`. |
-| `overwriteDatabasePath` | Download database; default `database`. |
+| `overwriteDatabasePath` | Download database directory; default `database`. Records are stored in `downloads.sqlite3`. |
 | `overwriteDatabaseBackupsPath` | Database zip backups; default `backups`. |
 | `logOutput` | Optional file for application logs. |
 
@@ -48,7 +48,7 @@ authentication and transport boundary.
 | `savePossibleDuplicates` | Save when the exact filename already exists. |
 | `subfolders` | Ordered relative folder templates, commonly `{{fileType}}`. |
 | `subfoldersFallback` | Fallback templates when a primary value is unavailable. |
-| `filenameDateFormat` | Go time layout used by `{{date}}`; default `2006-01-02_15-04-05`. |
+| `filenameDateFormat` | Go time layout used by `{{date}}`; default `2006-01-02_15-04-05`. The Rust implementation converts this layout to its date formatter. |
 | `filenameFormat` | Default `{{date}} {{file}}`. |
 | `filepathNormalizeText` | Normalize accented/special letter forms. |
 | `filepathStripSymbols` | Remove symbols from generated paths. |

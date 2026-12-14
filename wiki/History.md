@@ -30,7 +30,9 @@ a request already being written may finish before the job becomes cancelled.
 
 For a failed job, check permissions, rate limits, disk space, destination
 access, and the source rule. Re-running a scan reuses its checkpoint when
-possible. Discord CDN signatures are normalized for deduplication.
+possible. Discord CDN signatures are normalized for deduplication, and records
+are kept in `database/downloads.sqlite3`. Legacy tiedot data is imported once
+when present.
 
 ## Completion states
 

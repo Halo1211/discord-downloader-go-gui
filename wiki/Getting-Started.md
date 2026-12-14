@@ -1,9 +1,10 @@
 # Getting Started
 
 This guide takes a new installation from a Discord bot application to the
-first successful download. The maintained GUI fork uses a genuine bot account
-and a bot token. It does not provide a supported user-account or self-bot
-workflow.
+first successful download. The maintained application uses a genuine bot
+account and a bot token. It does not provide a supported user-account or
+self-bot workflow. The implementation is Rust; the earlier Go version is
+archived in `old/`.
 
 ## 1. Create the Discord application
 
@@ -37,12 +38,13 @@ recommends requesting only the permissions the app needs.
 
 ## 3. Install the single-executable release
 
-Download the single Windows amd64 executable from the
-[latest release](https://github.com/Halo1211/discord-downloader-go-gui/releases/latest)
-and place it in a dedicated application directory. Rename it to
-`discord-downloader-go-gui.exe` to use the commands below. Keep `settings.json`,
-`cache/`, `database/`, `backups/`, and archive folders beside it when using
-relative paths.
+Download the Windows amd64 executable from the
+[latest release](https://github.com/Halo1211/discord-downloader-go-gui/releases/latest).
+The asset is named `discord-downloader-<tag>-windows-amd64.exe`. Place it in a
+dedicated application directory and rename it to `discord-downloader.exe` to
+use the commands below. Keep `settings.json`, `cache/`, `database/`, `backups/`,
+and archive folders beside it when using relative paths. Download records live
+in `database/downloads.sqlite3`.
 
 Copy [`settings.example.json`](../settings.example.json) to `settings.json`,
 then replace the token and destination placeholders:
@@ -76,7 +78,7 @@ channels; channel rules are useful for exceptions and separate destinations.
 On Windows, run the executable:
 
 ```powershell
-.\discord-downloader-go-gui.exe
+.\discord-downloader.exe
 ```
 
 The dashboard opens on `127.0.0.1:7744` in a waiting state. Review the
@@ -87,13 +89,13 @@ Useful alternatives:
 
 ```powershell
 # Terminal-only mode
-.\discord-downloader-go-gui.exe --no-gui
+.\discord-downloader.exe --no-gui
 
 # Use another settings base name
-.\discord-downloader-go-gui.exe --config archive-test
+.\discord-downloader.exe --config archive-test
 
 # Open the dashboard in the system browser
-.\discord-downloader-go-gui.exe --gui-browser
+.\discord-downloader.exe --gui-browser
 ```
 
 See [CLI and GUI](CLI-and-GUI.md) for all runtime flags and the local-only

@@ -29,7 +29,8 @@ own user ID is the only administrator. An admin channel with
 
 ## History command
 
-Run this in a bound channel:
+Run this in a bound channel. `catalog` and `cache` are accepted as aliases for
+`history`:
 
 ```text
 ddg history

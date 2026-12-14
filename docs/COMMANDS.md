@@ -12,14 +12,16 @@ default.
 | `ddg help` | Show commands available to the current user. |
 | `ddg status` | Show runtime, connection, and binding information. |
 | `ddg stats` | Show total downloads and downloads for the current channel. |
-| `ddg exit` | Request a safe application shutdown when permitted. |
+| `ddg exit` | Request a safe application shutdown when permitted (aliases: `kill`, `reload`). |
 
-`ping` also accepts the legacy alias `test`; `help` accepts `commands`.
+`ping` also accepts the legacy alias `test`; `help` accepts `commands`. The
+`reload` alias exits the process; it does not restart the bot by itself.
 
 ## History archive
 
 Run `ddg history` in a bound channel to archive that channel. A target can be
-a channel ID, category ID, server ID, configured alias, or `all`:
+a channel ID, category ID, server ID, configured alias, or `all`. `catalog` and
+`cache` are accepted as aliases for `history`:
 
 ```text
 ddg history
@@ -35,8 +37,8 @@ Useful subcommands and options:
 - `cancel` or `stop` — request cancellation for the current target.
 - `--since=<date|duration|snowflake>` — start at a lower message boundary.
 - `--before=<date|duration|snowflake>` — stop at an upper message boundary.
-- `dbwipe` or `wipedb` — clear download records before processing.
-- `cachewipe` or `wipecache` — remove the target history checkpoint.
+- `dbwipe` or `wipedb` — clear download records for the target, or the whole database with `all`.
+- `cachewipe` or `wipecache` — remove the target history checkpoint, or all checkpoints with `all`.
 - `help` or `info` — show the history command help response.
 
 History scans are restricted to bot administrators. Configure administrator

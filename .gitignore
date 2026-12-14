@@ -23,14 +23,19 @@
 
 # Exclude program storage
 **
-!*.go
+!.gitignore
+!.gitattributes
 !ARCHITECTURE.md
 !README.md
 !LICENSE
-!Dockerfile
-!.dockerignore
-!go.mod
-!go.sum
+!old/
+!old/.dockerignore
+!old/*.go
+!old/Dockerfile
+!old/go.mod
+!old/go.sum
+!old/assets/
+!old/assets/*.svg
 !docs/
 !docs/*.md
 !wiki/
@@ -46,6 +51,35 @@
 !assets/
 !assets/*.svg
 !assets/*.png
+!assets/*.html
+!assets/*.ico
+!Cargo.toml
+!Cargo.lock
+!build.rs
+!src/
+!src/**
+!tests/
+!tests/**
+!scripts/
+!scripts/simulate-offline.ps1
 
 # Local release artifacts. Build outputs and release bundles must stay local.
 release/
+
+# Rust / agents / secrets
+/target/
+rust/target/
+.env
+.env.*
+*.key
+*_key
+secrets/
+.opencode/logs/
+.agents/out/
+
+# Internal agent tooling and planning notes (kept locally, not published)
+docs/BUG_AUDIT.md
+docs/IMPLEMENTATION_PLAN.md
+docs/OFFLINE_DESIGN.md
+docs/QUALITY_PLAN.md
+docs/ROADMAP.md

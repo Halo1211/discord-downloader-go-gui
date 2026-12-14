@@ -58,7 +58,7 @@ can override the server rule for a specific channel.
 | `guiCloseToTray` | `true` | Offer hide-to-tray when the window closes. |
 | `guiStartMinimized` | `false` | Start the native Windows window minimized. |
 
-The GUI address must remain on localhost or another loopback address. Do not
+The GUI address must remain on `localhost` or a loopback IP address. Do not
 expose the dashboard directly to a LAN or the public internet.
 
 ## Throughput and limits
@@ -87,6 +87,10 @@ including `{{date}}`, `{{file}}`, `{{serverName}}`, and `{{channelName}}`.
 Filters can allow or block phrases, users, roles, domains, extensions,
 filenames, linked content, and reactions. Allow rules and block rules should be
 tested with a small archive before a large history scan.
+
+Download records are stored in `database/downloads.sqlite3`. If a legacy tiedot
+database from the Go version is present under the configured database path, it
+is imported once into SQLite; keep a backup before the first Rust start.
 
 ## Secrets and integrations
 

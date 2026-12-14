@@ -16,7 +16,7 @@ The GUI is a local control plane; it is not a hosted web service.
 | `--no-tray` | Disable system-tray behavior. |
 | `--start-minimized` | Start the desktop window minimized. |
 | `--gui-address host:port` | Select a loopback address and port. |
-| `--config base` | Load `base.json`, `base.jsonc`, or `base.yaml`. |
+| `--config base` | Load `base.yaml`, `base.yml`, `base.jsonc`, or `base.json`. |
 | `base` | Legacy positional equivalent for the settings base. |
 
 Both `--flag value` and the `--flag=value` form are accepted for `--config`
@@ -56,7 +56,7 @@ VPN workflow and keep the application itself on loopback.
 Use terminal-only mode for a server, scheduled task, or process manager:
 
 ```powershell
-.\discord-downloader-go-gui.exe --no-gui --config server-archive
+.\discord-downloader.exe --no-gui --config server-archive
 ```
 
 The process writes normal logs to the console and can optionally use
@@ -65,16 +65,18 @@ The process writes normal logs to the console and can optionally use
 ## Layout beside the executable
 
 ```text
-discord-downloader-go-gui.exe
+discord-downloader.exe
 settings.json
 settings.json.bak             # created after GUI replacement saves
 cache/
   history/                     # resumable history checkpoints
-  settings.json / settings.yaml# conversion/cache copies when applicable
-database/                      # normalized download records
+  settings.json / settings.yaml # conversion/cache copies when applicable
+database/
+  downloads.sqlite3            # normalized download records
 backups/                       # optional dated database zip files
 <archive destination>/         # downloaded files
 ```
 
-GitHub releases contain one Windows amd64 executable; configuration and
-archives stay local.
+GitHub releases contain one Windows amd64 executable named
+`discord-downloader-<tag>-windows-amd64.exe`; configuration and archives stay
+local.

@@ -9,40 +9,28 @@ permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - goos: windows
-            goarch: amd64
-            extension: .exe
+  build-rust:
+    name: Build Rust windows-amd64
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Test
-        run: go test ./...
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - name: Build release binary
-        env:
-          CGO_ENABLED: "0"
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
+        run: cargo build --locked --release
+      - name: Stage release binary
+        shell: pwsh
         run: |
-          mkdir -p dist
-          go build -trimpath -ldflags="-s -w" -o "dist/discord-downloader-go-gui-${GITHUB_REF_NAME}-${{ matrix.goos }}-${{ matrix.goarch }}${{ matrix.extension }}" .
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/release/discord-downloader.exe" "dist/discord-downloader-$env:GITHUB_REF_NAME-windows-amd64.exe"
       - uses: actions/upload-artifact@v4
         with:
-          name: release-${{ matrix.goos }}-${{ matrix.goarch }}
+          name: release-rust-windows-amd64
           path: dist/*
 
   publish:
     name: Publish GitHub release
-    needs: build
+    needs: [build-rust]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -57,9 +45,9 @@ jobs:
           set -euo pipefail
           test -n "${GITHUB_REF_NAME}"
           test -n "${GITHUB_REPOSITORY}"
-          test -f dist/discord-downloader-go-gui-${GITHUB_REF_NAME}-windows-amd64.exe
+          test -f "dist/discord-downloader-${GITHUB_REF_NAME}-windows-amd64.exe"
           gh release create "${GITHUB_REF_NAME}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "${GITHUB_REF_NAME}" \
             --generate-notes \
-            dist/discord-downloader-go-gui-${GITHUB_REF_NAME}-windows-amd64.exe
+            "dist/discord-downloader-${GITHUB_REF_NAME}-windows-amd64.exe"

@@ -28,6 +28,10 @@ Do not edit checkpoint files while a history job is running. To deliberately
 start over, use `ddg history cachewipe` as an administrator or stop the
 application and remove only the matching channel checkpoint.
 
+Resetting the download database keeps history checkpoints. To rebuild the
+download index from older messages, clear the relevant checkpoint before
+starting a new scan.
+
 ## Cancellation and failures
 
 Use `ddg history cancel` in the requesting channel, or use **Cancel** in the
@@ -41,9 +45,9 @@ For a failed job:
 3. Fix the configuration or environment issue.
 4. Run the same history command again; the checkpoint will be reused.
 
-The database records normalized source URLs per channel. Discord CDN signatures
-are removed for lookup, so a refreshed signed URL does not normally cause a
-second download.
+The database records normalized source URLs per channel in
+`database/downloads.sqlite3`. Discord CDN signatures are removed for lookup, so
+a refreshed signed URL does not normally cause a second download.
 
 ## Large archives
 

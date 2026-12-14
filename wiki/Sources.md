@@ -12,6 +12,7 @@ linked media. Current resolvers include:
 - Gfycat
 - Tistory
 - Flickr
+- Reddit
 
 Third-party resolvers may depend on unofficial page behavior and can stop
 working when a provider changes its website or API. Prefer direct attachments
@@ -28,9 +29,12 @@ working session cache under `cache/`.
 
 Optional integrations are independent of the Discord bot token:
 
-- Twitter/X may use account credentials, cookies, or a proxy.
-- Instagram may use account credentials, TOTP, and a proxy.
+- Twitter/X is only attempted when its account/token fields are configured; it
+  can also use a proxy.
+- Instagram is only attempted when account credentials or TOTP are configured;
+  it can also use a proxy.
 - Flickr may use an API key.
+- Reddit resolution uses the public post listing and needs no Discord credential.
 
 Keep these values local. Provider authentication can expose private account
 data and may stop working when the provider changes its API or page format.

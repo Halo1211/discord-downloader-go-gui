@@ -7,8 +7,8 @@ rule, save it, and restart the application. Do not paste a real token into an
 issue or screenshot.
 
 If the file is not found, check the executable's working directory and the
-selected base name. `--config archive-test` searches for
-`archive-test.json`, `archive-test.jsonc`, or `archive-test.yaml`.
+selected base name. `--config archive-test` searches for `archive-test.yaml`,
+`archive-test.yml`, `archive-test.jsonc`, or `archive-test.json` in that order.
 
 ## The bot fails to connect
 
@@ -44,8 +44,9 @@ Use `--gui-browser` to open the local dashboard in the system browser. Confirm
 that the configured address is loopback and that the port is not already in
 use. `--no-gui` runs the bot without the dashboard.
 
-The address must remain a localhost or loopback address. If the port is busy,
-choose another loopback port, for example `--gui-address=127.0.0.1:8899`.
+The address must remain `localhost` or a loopback IP address. If the port is
+busy, choose another loopback port, for example
+`--gui-address=127.0.0.1:8899`.
 
 ## A source resolver fails
 
@@ -55,10 +56,10 @@ direct Discord attachment is the preferred fallback.
 
 ## Files are duplicated or missing
 
-The database stores normalized source URLs and the history cache stores scan
-checkpoints. Do not delete either while a job is running. Use
-`ddg history cachewipe` only when you deliberately want to rescan a channel;
-use `dbwipe` only after backing up `database/` and accepting that prior
+The database stores normalized source URLs in `database/downloads.sqlite3`, and
+the history cache stores scan checkpoints. Do not delete either while a job is
+running. Use `ddg history cachewipe` only when you deliberately want to rescan a
+channel; use `dbwipe` only after backing up `database/` and accepting that prior
 downloads may be considered new.
 
 ## The application becomes slow

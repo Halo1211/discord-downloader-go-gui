@@ -2,8 +2,9 @@
 
 Welcome to the maintained documentation for Discord Downloader Go GUI. This
 wiki is based on the original project's documentation structure, updated for
-the GUI fork, the Windows single-executable release, and Discord's current
-bot-account requirements.
+the Rust implementation at the repository root, the Windows single-executable
+release, and Discord's current bot-account requirements. The earlier Go
+implementation is archived in `old/`.
 
 ## Read next
 
@@ -32,9 +33,11 @@ media.
 
 ## Release model
 
-The maintained release is distributed as one Windows amd64 executable. Keep
-`settings.json`, `cache/`, `database/`, and the chosen archive folders in the
-application directory when using relative paths.
+The maintained release is distributed as one Windows amd64 executable named
+`discord-downloader-<tag>-windows-amd64.exe`; rename it to
+`discord-downloader.exe`. Keep `settings.json`, `cache/`, `database/`, and the
+chosen archive folders in the application directory when using relative paths.
+Download records live in `database/downloads.sqlite3`.
 
 ## Original project
 
