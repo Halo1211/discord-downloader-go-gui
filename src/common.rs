@@ -247,7 +247,12 @@ pub fn configure_log_output(path: &str) -> anyhow::Result<()> {
 /// `MultiWriter(guiRuntimeLogs, MultiWriter(color.Output, file))` output.
 pub fn log_line(line: &str) {
     let formatted = format!("{} {}", Local::now().format("%Y/%m/%d %H:%M:%S"), line);
-    println!("{formatted}");
+    // Never panic when stdout is closed (EPIPE): a write error only loses the
+    // console copy, matching Go's log.Println which ignores write errors.
+    {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout().lock(), "{formatted}");
+    }
     if let Some(file) = LOG_FILE.lock().as_mut() {
         use std::io::Write;
         let _ = writeln!(file, "{formatted}");
@@ -476,7 +481,33 @@ async fn get_json_with_client<T: DeserializeOwned>(
             response.status()
         ));
     }
-    response.json::<T>().await.map_err(Into::into)
+    decode_json_response(response, url).await
+}
+
+/// Upper bound for a decoded JSON response body. Resolver pages are small;
+/// the cap only stops a hostile or broken endpoint from buffering forever.
+const MAX_JSON_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Decode a JSON body from a stream with a byte cap, so a huge response does
+/// not get buffered in memory before failing.
+async fn decode_json_response<T: DeserializeOwned>(
+    response: reqwest::Response,
+    url: &str,
+) -> anyhow::Result<T> {
+    use futures::StreamExt;
+    let mut stream = response.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if body.len() + chunk.len() > MAX_JSON_RESPONSE_BYTES {
+            return Err(anyhow!(
+                "GET {}: response body exceeds {MAX_JSON_RESPONSE_BYTES} bytes",
+                safe_json_endpoint(url)
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(Into::into)
 }
 
 /// GET a URL with extra headers and decode the JSON body (Go
@@ -500,7 +531,7 @@ pub async fn get_json_with_headers<T: DeserializeOwned>(
             response.status()
         ));
     }
-    response.json::<T>().await.map_err(Into::into)
+    decode_json_response(response, url).await
 }
 
 /// URL without query/fragment (and therefore without API keys), mirroring
@@ -584,32 +615,93 @@ pub async fn is_latest_github_release() -> bool {
     if latest.is_empty() {
         return true;
     }
-    let this_version = match semver::Version::parse(config::PROJECT_VERSION.trim_start_matches('v'))
-    {
-        Ok(version) => version,
-        Err(err) => {
+    let this_version = match parse_lenient_version(config::PROJECT_VERSION) {
+        Some(version) => version,
+        None => {
             log_line(&lg(
                 "API",
                 "Github",
                 hi_red,
-                format!("Error parsing current version: {err}"),
+                format!("Error parsing current version: {}", config::PROJECT_VERSION),
             ));
             return true;
         }
     };
-    let latest_version = match semver::Version::parse(latest.trim_start_matches('v')) {
-        Ok(version) => version,
-        Err(err) => {
+    let latest_version = match parse_lenient_version(&latest) {
+        Some(version) => version,
+        None => {
             log_line(&lg(
                 "API",
                 "Github",
                 hi_red,
-                format!("Error parsing latest version: {err}"),
+                format!("Error parsing latest version: {latest}"),
             ));
             return true;
         }
     };
     latest_version <= this_version
+}
+
+/// Lenient version tag parsed like Go's `hashicorp/go-version`: optional
+/// leading `v`, any number of numeric segments (`1.1`, `v1.2.3.4`), optional
+/// pre-release suffix. Missing segments compare as zero.
+struct LenientVersion {
+    segments: Vec<u64>,
+    pre: Option<String>,
+}
+
+impl PartialEq for LenientVersion {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for LenientVersion {}
+
+impl Ord for LenientVersion {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let len = self.segments.len().max(other.segments.len());
+        for index in 0..len {
+            let left = self.segments.get(index).copied().unwrap_or(0);
+            let right = other.segments.get(index).copied().unwrap_or(0);
+            match left.cmp(&right) {
+                std::cmp::Ordering::Equal => {}
+                ordering => return ordering,
+            }
+        }
+        match (&self.pre, &other.pre) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (Some(left), Some(right)) => left.cmp(right),
+        }
+    }
+}
+
+impl PartialOrd for LenientVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_lenient_version(text: &str) -> Option<LenientVersion> {
+    let text = text.trim().trim_start_matches(['v', 'V']);
+    let (core, pre) = match text.split_once('-') {
+        Some((core, pre)) => (core, Some(pre.to_string())),
+        None => (text, None),
+    };
+    if core.is_empty() {
+        return None;
+    }
+    let mut segments = Vec::new();
+    for segment in core.split('.') {
+        let digits: String = segment.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            return None;
+        }
+        segments.push(digits.parse::<u64>().ok()?);
+    }
+    Some(LenientVersion { segments, pre })
 }
 
 // ---------------------------------------------------------------------
@@ -1347,6 +1439,16 @@ mod tests {
                 .reddit_post
                 .is_match("https://www.reddit.com/r/rust/comments/abc123/title/")
         );
+    }
+
+    #[test]
+    fn lenient_version_ordering_matches_go_version() {
+        let parse = |text: &str| parse_lenient_version(text).expect("version parses");
+        assert!(parse("1.1") == parse("1.1.0"));
+        assert!(parse("v1.2.3.4") > parse("1.2.3.3"));
+        assert!(parse("1.2.3-rc.1") < parse("1.2.3"));
+        assert!(parse("2") > parse("1.9.9"));
+        assert!(parse_lenient_version("not-a-version").is_none());
     }
 
     #[test]

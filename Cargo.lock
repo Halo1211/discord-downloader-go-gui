@@ -826,7 +826,7 @@ dependencies = [
 
 [[package]]
 name = "discord-downloader"
-version = "3.0.0"
+version = "3.0.1"
 dependencies = [
  "anyhow",
  "axum",
@@ -849,6 +849,7 @@ dependencies = [
  "parking_lot 0.13.0",
  "rand 0.10.5",
  "regex",
+ "reqwest 0.12.28",
  "reqwest 0.13.5",
  "rusqlite",
  "scraper",

@@ -86,13 +86,21 @@ async fn wait_for_shutdown(receiver: &mut watch::Receiver<bool>) {
 }
 
 fn main() -> Result<()> {
+    // Go sets startTime in init(), before configuration loading (old/main.go:267).
+    let _ = crate::common::START_TIME.set(Local::now());
+
     if let Some(args) = duplo_preview::parse_preview_args(std::env::args_os().skip(1))? {
         return duplo_preview::run(args);
     }
 
     // Must run before anything reads the configuration: the positional /
-    // --config argument selects which settings file is loaded.
-    let flags = gui::parse_runtime_args(std::env::args().skip(1));
+    // --config argument selects which settings file is loaded. `args_os` +
+    // lossy keeps non-Unicode argv from panicking.
+    let flags = gui::parse_runtime_args(
+        std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.to_string_lossy().into_owned()),
+    );
     config::set_config_file_base(flags.config_file_base);
 
     init_logging();
@@ -124,10 +132,18 @@ fn main() -> Result<()> {
     }
 
     // Go applies GOMAXPROCS(config.ProcessLimit) once the settings are known;
-    // the Rust equivalent is the Tokio worker count.
+    // the Rust equivalent is the Tokio worker count. Unlike GOMAXPROCS, Tokio
+    // spawns one OS thread per worker, so cap the count at the parallelism the
+    // machine actually offers (the configured value still drives history
+    // workers elsewhere).
+    let worker_threads = (config::get().process_limit.max(1) as usize).min(
+        std::thread::available_parallelism()
+            .map(|parallelism| parallelism.get())
+            .unwrap_or(1),
+    );
     let mut runtime_builder = tokio::runtime::Builder::new_multi_thread();
     runtime_builder.enable_all();
-    runtime_builder.worker_threads(config::get().process_limit.max(1) as usize);
+    runtime_builder.worker_threads(worker_threads);
     let runtime = runtime_builder.build()?;
     runtime.block_on(run(config_error))?;
     Ok(())
@@ -217,10 +233,6 @@ async fn run(config_error: Option<String>) -> Result<()> {
     spawn_shutdown_listener();
     install_gui_bindings();
     gui_desktop::set_desktop_exit_handler(request_shutdown);
-
-    // BUGFIX(review #24): initialize uptime start time at process start,
-    // not on first /api/status call.
-    let _ = crate::common::START_TIME.set(Local::now());
 
     if gui::should_start_gui() {
         if let Err(err) = gui::start_gui().await {
@@ -419,20 +431,52 @@ async fn run(config_error: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// Listen for Ctrl+C and turn it into a shutdown request (Go's
-/// `signal.Notify(loop, ...)` + `<-loop`).
+/// Listen for Ctrl+C (and, on Unix, SIGTERM/SIGQUIT) and turn it into a
+/// shutdown request (Go's `signal.Notify(loop, ...)` + `<-loop`).
 fn spawn_shutdown_listener() {
     tokio::spawn(async {
-        match tokio::signal::ctrl_c().await {
-            Ok(()) => request_shutdown(),
-            Err(err) => common::log_line(&common::lg(
-                "Main",
-                "",
-                common::hi_red,
-                format!("Unable to listen for Ctrl+C: {err}"),
-            )),
-        }
+        wait_for_shutdown_signal().await;
+        request_shutdown();
     });
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let mut sigquit = signal(SignalKind::quit()).ok();
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => log_signal_error(result),
+            _ = async {
+                match sigterm.as_mut() {
+                    Some(stream) => { stream.recv().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+            _ = async {
+                match sigquit.as_mut() {
+                    Some(stream) => { stream.recv().await; }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        log_signal_error(tokio::signal::ctrl_c().await);
+    }
+}
+
+fn log_signal_error(result: std::io::Result<()>) {
+    if let Err(err) = result {
+        common::log_line(&common::lg(
+            "Main",
+            "",
+            common::hi_red,
+            format!("Unable to listen for shutdown signals: {err}"),
+        ));
+    }
 }
 
 /// Keep the control surface available without opening the database or
@@ -719,31 +763,12 @@ async fn reconnect_discord(shutdown: &mut watch::Receiver<bool>) {
 /// it (Go's `Autorun History` block).
 fn queue_auto_history_jobs() {
     let cfg = config::get();
+    let snapshot = discord::history_channel_snapshot();
+    let jobs = auto_history_jobs_from_snapshot(&cfg, &snapshot);
     let mut queued = 0usize;
-    for channel in crate::commands::get_all_registered_channels(&cfg) {
-        let Ok(channel_snowflake) = channel.parse::<u64>() else {
-            continue;
-        };
-        let mut message = serenity::model::channel::Message::default();
-        message.channel_id = serenity::model::id::ChannelId::new(channel_snowflake);
-        let source = downloads::source_for_message(&message, &cfg);
-        if source.auto_history != Some(true) {
-            continue;
-        }
+    for job in jobs {
         let Some(store) = history::get_history_jobs_store() else {
             continue;
-        };
-        let now = std::time::SystemTime::now();
-        let job = history::HistoryJob {
-            status: HistoryStatus::Waiting,
-            origin_user: "AUTORUN".to_string(),
-            origin_channel: "AUTORUN".to_string(),
-            target_channel_id: channel,
-            target_before: source.auto_history_before.unwrap_or_default(),
-            target_since: source.auto_history_since.unwrap_or_default(),
-            added: now,
-            updated: now,
-            ..Default::default()
         };
         if store.queue(job.target_channel_id.clone(), job) {
             queued += 1;
@@ -761,6 +786,44 @@ fn queue_auto_history_jobs() {
             ),
         ));
     }
+}
+
+/// Resolve autorun sources from the same cached channel snapshot used to
+/// expand registered server/category descendants.
+// BUGFIX(review-2026-12): preserve channel parent/category/guild metadata when
+// matching autorun sources, as Go getSource does for registered channels.
+fn auto_history_jobs_from_snapshot(
+    cfg: &config::Config,
+    snapshot: &discord::HistoryChannelSnapshot,
+) -> Vec<history::HistoryJob> {
+    let mut jobs = Vec::new();
+    for channel_id in crate::commands::registered_channels_from_snapshot(cfg, snapshot) {
+        let channel_info = snapshot
+            .channels
+            .iter()
+            .find(|channel| channel.id == channel_id);
+        let Some(source) =
+            crate::commands::resolve_source_for_registered_channel(cfg, &channel_id, channel_info)
+        else {
+            continue;
+        };
+        if source.source.auto_history != Some(true) {
+            continue;
+        }
+        let now = std::time::SystemTime::now();
+        jobs.push(history::HistoryJob {
+            status: HistoryStatus::Waiting,
+            origin_user: "AUTORUN".to_string(),
+            origin_channel: "AUTORUN".to_string(),
+            target_channel_id: channel_id,
+            target_before: source.source.auto_history_before.unwrap_or_default(),
+            target_since: source.source.auto_history_since.unwrap_or_default(),
+            added: now,
+            updated: now,
+            ..Default::default()
+        });
+    }
+    jobs
 }
 
 /// Job counts for the auto-history-exit predicate (Go's
@@ -908,7 +971,21 @@ async fn run_shutdown(
     // wait is bounded (`STARTUP_TASK_SHUTDOWN_TIMEOUT`) so it cannot hang.
     await_startup_tasks(startup_tasks, STARTUP_TASK_SHUTDOWN_TIMEOUT).await;
 
-    discord::send_status_message(discord::SendStatusType::Exit).await;
+    // A stalled Discord connection must not block the rest of shutdown.
+    if tokio::time::timeout(
+        Duration::from_secs(10),
+        discord::send_status_message(discord::SendStatusType::Exit),
+    )
+    .await
+    .is_err()
+    {
+        common::log_line(&common::lg(
+            "Discord",
+            "Shutdown",
+            common::hi_red,
+            "Exit status message timed out",
+        ));
+    }
 
     // Request cancellation of the history jobs the Go exit path handles,
     // atomically per current store state (see
@@ -1058,6 +1135,63 @@ mod tests {
         assert_eq!(job.origin_user, "AUTORUN");
         assert_eq!(job.target_before, "111");
         assert_eq!(job.target_since, "222");
+    }
+
+    #[test]
+    fn auto_history_jobs_resolve_server_and_category_sources_from_snapshot() {
+        use serenity::all::ChannelType;
+
+        let snapshot = discord::HistoryChannelSnapshot {
+            guild_ids: vec!["1".to_string()],
+            channels: vec![
+                discord::HistoryChannelInfo {
+                    id: "11".to_string(),
+                    guild_id: "1".to_string(),
+                    parent_id: String::new(),
+                    category_id: String::new(),
+                    kind: ChannelType::Text,
+                    can_read_message_history: true,
+                },
+                discord::HistoryChannelInfo {
+                    id: "12".to_string(),
+                    guild_id: "1".to_string(),
+                    parent_id: "10".to_string(),
+                    category_id: "10".to_string(),
+                    kind: ChannelType::Text,
+                    can_read_message_history: true,
+                },
+            ],
+        };
+        let mut cfg = config::Config::default();
+        cfg.servers = vec![crate::config::Source {
+            server_id: "1".to_string(),
+            auto_history: Some(true),
+            auto_history_before: Some("server-before".to_string()),
+            auto_history_since: Some("server-since".to_string()),
+            ..Default::default()
+        }];
+        cfg.categories = vec![crate::config::Source {
+            category_id: "10".to_string(),
+            auto_history: Some(true),
+            auto_history_before: Some("category-before".to_string()),
+            auto_history_since: Some("category-since".to_string()),
+            ..Default::default()
+        }];
+
+        let jobs = auto_history_jobs_from_snapshot(&cfg, &snapshot);
+        assert_eq!(jobs.len(), 2);
+        let server_job = jobs
+            .iter()
+            .find(|job| job.target_channel_id == "11")
+            .expect("server descendant should autorun");
+        assert_eq!(server_job.target_before, "server-before");
+        assert_eq!(server_job.target_since, "server-since");
+        let category_job = jobs
+            .iter()
+            .find(|job| job.target_channel_id == "12")
+            .expect("category descendant should autorun");
+        assert_eq!(category_job.target_before, "category-before");
+        assert_eq!(category_job.target_since, "category-since");
     }
 
     // Regression for review #13: ticker periods use the configured rate and

@@ -42,6 +42,11 @@ pub(crate) fn set_allow_private_test_hosts(allow: bool) {
     ALLOW_PRIVATE_TEST_HOSTS.store(allow, std::sync::atomic::Ordering::SeqCst);
 }
 
+#[cfg(test)]
+pub(crate) fn allow_private_test_hosts() -> bool {
+    ALLOW_PRIVATE_TEST_HOSTS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 static WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static URL_LINK_FINDER: LazyLock<LinkFinder> = LazyLock::new(|| {
     // BUGFIX(review #29b): LinkFinder's URL detection differs from Go's xurls
@@ -153,7 +158,7 @@ impl DownloadStatus {
         }
     }
 
-    fn is_failure(self) -> bool {
+    pub(crate) fn is_failure(self) -> bool {
         matches!(
             self,
             Self::Failed
@@ -588,11 +593,9 @@ pub fn resolve_source_for_message_with_channel_info(
 }
 
 fn resolve_destination(source: &Source) -> PathBuf {
-    if source.destination.trim().is_empty() {
-        PathBuf::from("downloads")
-    } else {
-        PathBuf::from(&source.destination)
-    }
+    // Go passes the configured destination through unchanged; an empty one is
+    // rejected later as downloadFailedInvalidPath (old/downloads.go:1172).
+    PathBuf::from(&source.destination)
 }
 
 /// Resolve a message to its source rule using the global configuration
@@ -953,8 +956,18 @@ pub(crate) fn is_public_unicast(ip: IpAddr) -> bool {
             // behavior: their embedded IPv4 destinations can be private.
             // BUGFIX(review-2026-12): IPv6 transition/documentation/discard
             // prefixes were previously accepted as public download targets.
+            // NAT64 (64:ff9b::/96, 64:ff9b:1::/48) and the deprecated
+            // IPv4-compatible ::/96 embed an IPv4 destination the platform may
+            // route to, just like 6to4/Teredo.
+            let nat64 = segments[0] == 0x0064
+                && segments[1] == 0xff9b
+                && (segments[2] == 1
+                    || segments[2..6].iter().all(|segment| *segment == 0));
+            let ipv4_compatible = segments[..6].iter().all(|segment| *segment == 0);
             let transition = segments[0] == 0x2002 // 6to4, 2002::/16
-                || (segments[0] == 0x2001 && segments[1] == 0); // Teredo, 2001::/32
+                || (segments[0] == 0x2001 && segments[1] == 0) // Teredo, 2001::/32
+                || nat64
+                || ipv4_compatible;
             !ip.is_loopback()
                 && !ip.is_unspecified()
                 && !ip.is_unique_local()
@@ -1362,13 +1375,9 @@ fn filename_template(name: &str, request: &DownloadRequest, kind: &str) -> Strin
     // plus "s" is only used for subfolder expansion.
     let _ = kind;
     let file_type = extension(name);
-    let mut formatted = expand_download_template(template, request, &file_type, name, true);
-    // If the configured format omitted the original filename, retain it as
-    // Go's default format does.
-    if !formatted.contains('.') && !extension(name).is_empty() {
-        formatted.push_str(&extension(name));
-    }
-    formatted
+    // Go saves exactly the expanded template and never appends the original
+    // extension (old/discord.go:1386-1393); `{{file}}` already carries it.
+    expand_download_template(template, request, &file_type, name, true)
 }
 
 fn reaction_filter_passes(message: &Message, filters: Option<&SourceFilters>) -> bool {
@@ -1515,14 +1524,17 @@ fn expand_download_status(
 /// Go `Message.ContentWithMoreMentionsReplaced`: render user, role and
 /// channel mentions with their names where the message carries them. Used by
 /// the link-log `{{msgContent}}` key (review #10).
-fn content_with_more_mentions_replaced(message: &Message) -> String {
+pub(crate) fn content_with_more_mentions_replaced(message: &Message) -> String {
     let mut content = message.content.clone();
     for user in &message.mentions {
         content = content.replace(&format!("<@{}>", user.id), &format!("@{}", user.name));
         content = content.replace(&format!("<@!{}>", user.id), &format!("@{}", user.name));
     }
     for role_id in &message.mention_roles {
-        content = content.replace(&format!("<@&{role_id}>"), &format!("@{role_id}"));
+        let replacement = crate::discord::cached_role_name(message.guild_id, *role_id)
+            .map(|name| format!("@{name}"))
+            .unwrap_or_else(|| format!("@{role_id}"));
+        content = content.replace(&format!("<@&{role_id}>"), &replacement);
     }
     for channel in &message.mention_channels {
         content = content.replace(&format!("<#{}>", channel.id), &format!("#{}", channel.name));
@@ -1582,11 +1594,26 @@ fn log_link_result(source: &Source, request: &DownloadRequest, result: &Download
     }
     let line = format!("\n{prefix}{content}{suffix}");
     let mut path = PathBuf::from(&log.destination);
+    // Go re-renders SubfoldersFallback when a subfolder template still has an
+    // unresolved key (old/downloads.go:982-999); otherwise the sanitized
+    // unresolved component is kept.
+    let mut subfolders: Vec<String> = Vec::new();
     for component in log.subfolders.as_deref().unwrap_or_default().iter() {
-        let component = expand(component);
-        path.push(common::safe_path_component(
-            &common::clear_source_log_field(&component, log),
-        ));
+        let rendered = common::clear_source_log_field(&expand(component), log);
+        if rendered.contains("{{") && rendered.contains("}}") {
+            if let Some(fallback) = log.subfolders_fallback.as_ref() {
+                subfolders.clear();
+                for subfolder in fallback {
+                    let rendered = common::clear_source_log_field(&expand(subfolder), log);
+                    subfolders.push(common::safe_path_component(&rendered));
+                }
+                break;
+            }
+        }
+        subfolders.push(common::safe_path_component(&rendered));
+    }
+    for component in subfolders {
+        path.push(component);
     }
     let filename = expand(
         log.filename_format
@@ -1749,6 +1776,28 @@ fn destination_is_root(destination: &std::path::Path) -> bool {
             .any(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
+fn should_log_download_error(
+    source: &Source,
+    status: DownloadStatus,
+    config: &Config,
+) -> bool {
+    // BUGFIX: Go gates HTTP response-status logs with outputHistoryErrors for
+    // both history and live downloads; request/read/write errors are unaffected.
+    if matches!(
+        status,
+        DownloadStatus::FailedHttpCode
+            | DownloadStatus::FailedForbidden
+            | DownloadStatus::FailedNotFound
+    )
+    {
+        source
+            .output_history_errors
+            .unwrap_or(config.output_history_errors)
+    } else {
+        true
+    }
+}
+
 async fn perform_download_inner(mut request: DownloadRequest) -> DownloadOutcome {
     if request.input_url.trim().is_empty() {
         return DownloadOutcome::error(DownloadStatus::FailedInvalidSource, "empty URL");
@@ -1802,12 +1851,14 @@ async fn perform_download_inner(mut request: DownloadRequest) -> DownloadOutcome
             break;
         }
     }
-    if let Some(error) = last.error.as_deref() {
-        tracing::warn!(
-            "Download {}: {} ({error})",
-            request.input_url,
-            last.status.label()
-        );
+    if should_log_download_error(&request.source, last.status, &config) {
+        if let Some(error) = last.error.as_deref() {
+            tracing::warn!(
+                "Download {}: {} ({error})",
+                request.input_url,
+                last.status.label()
+            );
+        }
     }
     last
 }
@@ -2696,6 +2747,53 @@ pub fn configured_timeout() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_status_logging_uses_source_override_for_live_and_history_downloads() {
+        let config = Config {
+            output_history_errors: false,
+            ..Default::default()
+        };
+        let source = Source::default();
+        assert!(
+            !should_log_download_error(&source, DownloadStatus::FailedNotFound, &config),
+            "global outputHistoryErrors=false was ignored"
+        );
+        assert!(
+            !should_log_download_error(&source, DownloadStatus::FailedForbidden, &config),
+            "outputHistoryErrors=false did not gate live HTTP status logs"
+        );
+        assert!(
+            should_log_download_error(
+                &Source {
+                    output_history_errors: Some(true),
+                    ..Default::default()
+                },
+                DownloadStatus::FailedForbidden,
+                &config
+            ),
+            "source outputHistoryErrors=true did not override the global setting"
+        );
+        assert!(
+            !should_log_download_error(
+                &Source {
+                    output_history_errors: Some(false),
+                    ..Default::default()
+                },
+                DownloadStatus::FailedHttpCode,
+                &Config {
+                    output_history_errors: true,
+                    ..Default::default()
+                }
+            ),
+            "source outputHistoryErrors=false did not override the global setting"
+        );
+        assert!(
+            should_log_download_error(&source, DownloadStatus::FailedRequest, &config),
+            "outputHistoryErrors suppressed a non-HTTP error"
+        );
+    }
+
     #[test]
     fn cdn_signatures_normalize_through_database() {
         let first = normalize_download_url(

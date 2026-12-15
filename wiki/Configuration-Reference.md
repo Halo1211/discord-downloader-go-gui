@@ -98,7 +98,8 @@ image.
 | `historyRequestCount` | Messages per page, 1–100. |
 | `historyRequestDelay` | Delay between history pages. |
 | `sendHistoryStatus`, `sendAutoHistoryStatus` | Discord status messages. |
-| `outputHistoryStatus`, `outputHistoryErrors` | Console/log status output. |
+| `outputHistoryStatus` | Controls console progress and request-delay messages during history scans. |
+| `outputHistoryErrors` | Controls HTTP response-status error logs for live and history downloads. |
 | `sendFileToChannel`, `sendFileToChannels` | Optional forwarding destinations. |
 | `sendFileDirectly`, `sendFileCaption` | Forwarding mode and caption. |
 

@@ -174,7 +174,10 @@ fn parse_threshold(value: &str) -> anyhow::Result<f64> {
 /// Missing/invalid inputs are reported per-input; they do not stop the scan.
 pub fn run(args: PreviewArgs) -> anyhow::Result<()> {
     let report = preview(&args.paths, args.threshold);
-    println!("{}", report.to_json_string()?);
+    // Never panic on a closed pipe (`| head`): report the write error.
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    writeln!(stdout, "{}", report.to_json_string()?)?;
     Ok(())
 }
 

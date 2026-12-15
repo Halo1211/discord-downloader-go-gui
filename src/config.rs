@@ -35,7 +35,7 @@ pub const PROJECT_LABEL: &str = "Discord Downloader Go GUI";
 pub const PROJECT_REPO_BASE: &str = "Halo1211/discord-downloader-go-gui";
 pub const PROJECT_REPO_URL: &str = "https://github.com/Halo1211/discord-downloader-go-gui";
 pub const PROJECT_ICON: &str = "https://cdn.discordapp.com/icons/780985109608005703/9dc25f1b91e6d92664590254e0797fad.webp?size=256";
-pub const PROJECT_VERSION: &str = "1.0.1"; // Semantic Versioning
+pub const PROJECT_VERSION: &str = "3.0.1"; // Semantic Versioning
 pub const BUILT_IN_DEFAULT_REACT: &str = "✅";
 pub const LIMIT_MSG: usize = 2000;
 
@@ -1260,6 +1260,12 @@ impl<'de> serde::Deserializer<'de> for CaseInsensitiveValue {
             serde_json::Value::Object(map) => {
                 let mut normalized = serde_json::Map::with_capacity(map.len());
                 for (key, value) in map {
+                    // Go unmarshals over the default configuration, so an
+                    // explicit `null` for a scalar field is a no-op. Skipping
+                    // the entry lets serde fall back to the struct default.
+                    if value.is_null() {
+                        continue;
+                    }
                     let canonical = fields
                         .iter()
                         .find(|field| field.eq_ignore_ascii_case(&key))
@@ -1271,6 +1277,11 @@ impl<'de> serde::Deserializer<'de> for CaseInsensitiveValue {
                     value: None,
                 })
             }
+            // Go decodes `null` into a struct as a no-op, keeping defaults.
+            serde_json::Value::Null => visitor.visit_map(CaseInsensitiveMap {
+                entries: Vec::new().into_iter(),
+                value: None,
+            }),
             other => other.deserialize_any(visitor),
         }
     }
@@ -2506,13 +2517,18 @@ fn import_ini_logged<T: IniValue>(
     true
 }
 
-fn read_wizard_line(prompt: &str) -> String {
+/// Read one wizard line. `None` means stdin reached EOF or failed: the
+/// wizard must stop instead of re-prompting forever (the Go original spins
+/// on `ReadString` errors, which is a bug we do not port).
+fn read_wizard_line(prompt: &str) -> Option<String> {
     use std::io::Write;
     print!("{prompt}");
     let _ = std::io::stdout().flush();
     let mut line = String::new();
-    let _ = std::io::stdin().read_line(&mut line);
-    line.replace('\n', "").replace('\r', "")
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line.replace('\n', "").replace('\r', "")),
+    }
 }
 
 fn run_setup_wizard(default_config: &mut Config) {
@@ -2522,17 +2538,28 @@ fn run_setup_wizard(default_config: &mut Config) {
         common::hi_cyan,
         "Would you like to enter settings info now? [Y/N]: ",
     ));
+    let Some(answer) = answer else {
+        return;
+    };
     if !answer.to_lowercase().contains('y') {
         return;
     }
 
     let credentials = &mut default_config.credentials;
     'credentials: loop {
-        let choice = read_wizard_line(&common::hi_cyan("Token or Login? [\"token\"/\"login\"]: "));
+        let choice = read_wizard_line(&common::hi_cyan(
+            "Token or Login? [\"token\"/\"login\"]: ",
+        ));
+        let Some(choice) = choice else {
+            return;
+        };
         let choice = choice.to_lowercase();
         if choice.contains("token") {
             loop {
                 let token = read_wizard_line(&common::hi_cyan("Enter token: "));
+                let Some(token) = token else {
+                    return;
+                };
                 if !token.is_empty() {
                     credentials.token = token;
                     break;
@@ -2547,6 +2574,9 @@ fn run_setup_wizard(default_config: &mut Config) {
         } else if choice.contains("login") {
             loop {
                 let email = read_wizard_line(&common::hi_cyan("Enter email: "));
+                let Some(email) = email else {
+                    return;
+                };
                 if !email.contains('@') {
                     common::log_line(&common::lg(
                         "Settings",
@@ -2559,6 +2589,9 @@ fn run_setup_wizard(default_config: &mut Config) {
                 credentials.email = email;
                 loop {
                     let password = read_wizard_line(&common::hi_cyan("Enter password: "));
+                    let Some(password) = password else {
+                        return;
+                    };
                     if !password.is_empty() {
                         credentials.password = password;
                         break;
@@ -2586,6 +2619,9 @@ fn run_setup_wizard(default_config: &mut Config) {
 
     loop {
         let admin = read_wizard_line(&common::hi_cyan("Input your Discord User ID: "));
+        let Some(admin) = admin else {
+            return;
+        };
         if common::is_numeric(&admin) {
             default_config.admins = vec![admin];
             break;
@@ -3005,6 +3041,21 @@ mod tests {
         assert_eq!(decoded.process_limit, defaults.process_limit);
         assert_eq!(decoded.download_workers, defaults.download_workers);
         assert_eq!(decoded.command_prefix, "ddg ");
+    }
+
+    #[test]
+    fn explicit_null_scalar_settings_keep_defaults() {
+        let defaults = Config::default();
+        let (decoded, result) = decode_configuration_content(
+            r#"{"verbose": null, "token": null, "admins": null, "processLimit": null}"#,
+            false,
+            false,
+        );
+        result.expect("null scalar settings must not fail the load");
+        assert_eq!(decoded.verbose, defaults.verbose);
+        assert_eq!(decoded.credentials.token, defaults.credentials.token);
+        assert_eq!(decoded.admins, defaults.admins);
+        assert_eq!(decoded.process_limit, defaults.process_limit);
     }
 
     // BUGFIX(config review): the five true-default booleans used to carry

@@ -7,6 +7,45 @@ release workflow publishes one Windows amd64 asset named
 `discord-downloader-<tag>-windows-amd64.exe`. Add a new section here for each
 Rust release.
 
+## v3.0.1
+
+Bug-fix release after a full Rust-vs-Go audit of every module. Behaviour now
+matches the archived Go implementation more closely, plus the security and
+reliability fixes below. `config::PROJECT_VERSION` is now kept in step with the
+Cargo package version, so the dashboard and welcome log report the real release.
+
+### Fixes
+
+- Resolver requests follow redirects again (Reddit, Tistory, and other short or
+  naked links), re-validating every hop against the public-address policy.
+- History scans no longer report a page complete when a download failed to
+  create its subfolder, so the checkpoint cannot skip an unrecovered file.
+- Autorun history status is sent to the scanned channel instead of the literal
+  `AUTORUN` target.
+- Archived-thread indexing retries Discord rate limits (429/5xx, honouring
+  `Retry-After`) instead of silently truncating the thread list.
+- `stats` and `status` resolve category, thread, and parent sources;
+  comma-separated `history` targets (`history 111,222`) work; history aliases
+  expand server and category sources.
+- The dashboard reports nested unset options as `null` and `_constants` as an
+  empty map, matching the Go API, and the `Host` guard validates the port.
+- SIGTERM/SIGQUIT trigger the same graceful shutdown as Ctrl+C on Unix.
+- Logging never panics on a closed stdout; source log files are created `0600`
+  without auto-creating missing directories.
+- Settings accept an explicit `null` for scalar fields, and the setup wizard
+  stops at stdin EOF instead of spinning.
+- The resolver SSRF classifier rejects NAT64 and IPv4-compatible IPv6 ranges;
+  JSON response bodies are size-capped.
+- Smaller parity fixes across duration parsing, update-check version tags,
+  `last_message` telemetry, thread category resolution, log subfolder fallback,
+  filename templates, Tistory/Flickr/Instagram/Twitter parsing, database
+  timestamps, and tiedot partition scanning.
+
+### Docs and tests
+
+- Added regression tests for `null` settings, lenient version ordering, and the
+  resolver redirect policy.
+
 ## v3.0.0
 
 The first release of the Rust implementation. The Go sources are archived in

@@ -30,12 +30,12 @@ use std::collections::VecDeque;
 use std::io;
 use std::sync::LazyLock;
 
-use axum::extract::Query;
+use axum::extract::RawQuery;
 use axum::http::{HeaderMap, Method};
 use axum::response::Response;
 use parking_lot::RwLock;
 use regex::Regex;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tracing_subscriber::fmt::writer::MakeWriter;
 
 /// Maximum number of log entries retained for the dashboard console.
@@ -250,11 +250,6 @@ pub fn writer_factory() -> GuiLogWriter<'static> {
     GuiLogWriter::new(runtime_logs())
 }
 
-#[derive(Debug, Deserialize)]
-pub struct LogsQuery {
-    pub since: Option<String>,
-}
-
 #[derive(Debug, Serialize)]
 struct LogsResponse {
     entries: Vec<GuiLogEntry>,
@@ -266,7 +261,7 @@ struct LogsResponse {
 pub async fn logs_handler(
     method: Method,
     headers: HeaderMap,
-    Query(query): Query<LogsQuery>,
+    RawQuery(query): RawQuery,
 ) -> Response {
     if method != Method::GET {
         return crate::gui::method_not_allowed("GET");
@@ -277,9 +272,20 @@ pub async fn logs_handler(
             "invalid GUI request token",
         );
     }
-    let since = match query.since.as_deref() {
-        None | Some("") => 0,
-        Some(raw) => match raw.parse::<u64>() {
+    // Go parses the cursor after the token check, from the first `since`
+    // value (`r.URL.Query().Get`), with strconv.ParseUint semantics.
+    let since_text = query
+        .as_deref()
+        .and_then(|raw| {
+            url::form_urlencoded::parse(raw.as_bytes())
+                .find(|(key, _)| key == "since")
+                .map(|(_, value)| value.into_owned())
+        })
+        .unwrap_or_default();
+    let since = if since_text.is_empty() {
+        0
+    } else if since_text.bytes().all(|byte| byte.is_ascii_digit()) {
+        match since_text.parse::<u64>() {
             Ok(value) => value,
             Err(_) => {
                 return crate::gui::error_response(
@@ -287,7 +293,12 @@ pub async fn logs_handler(
                     "invalid log cursor",
                 );
             }
-        },
+        }
+    } else {
+        return crate::gui::error_response(
+            axum::http::StatusCode::BAD_REQUEST,
+            "invalid log cursor",
+        );
     };
     let (entries, next) = runtime_logs().after(since);
     crate::gui::json_response(axum::http::StatusCode::OK, &LogsResponse { entries, next })
@@ -419,9 +430,7 @@ mod tests {
         let denied = logs_handler(
             Method::GET,
             HeaderMap::new(),
-            axum::extract::Query(LogsQuery {
-                since: Some("0".to_string()),
-            }),
+            axum::extract::RawQuery(Some("since=0".to_string())),
         )
         .await;
         assert_eq!(denied.status(), axum::http::StatusCode::FORBIDDEN);
@@ -434,9 +443,7 @@ mod tests {
         let allowed = logs_handler(
             Method::GET,
             headers,
-            axum::extract::Query(LogsQuery {
-                since: Some("0".to_string()),
-            }),
+            axum::extract::RawQuery(Some("since=0".to_string())),
         )
         .await;
         assert_eq!(allowed.status(), axum::http::StatusCode::OK);

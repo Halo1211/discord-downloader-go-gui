@@ -937,8 +937,15 @@ fn for_each_tiedot_document(bytes: &[u8], mut visit: impl FnMut(&[u8])) {
             position += 1;
             continue;
         }
-        if validity == 1 {
-            visit(&bytes[document_start..document_end]);
+        match validity {
+            1 => visit(&bytes[document_start..document_end]),
+            0 => {}
+            _ => {
+                // Corrupt validity byte: mirror tiedot and advance one byte so
+                // a later valid record in the same partition stays reachable.
+                position += 1;
+                continue;
+            }
         }
         position = document_end;
     }
@@ -1166,7 +1173,11 @@ fn parse_record_time(value: &str) -> DateTime<Utc> {
         return naive.and_utc();
     }
     warn!("Unable to parse stored download timestamp {value:?}");
-    DateTime::<Utc>::UNIX_EPOCH
+    // Go leaves time.Time at its zero value (year 1), not the Unix epoch.
+    chrono::NaiveDate::from_ymd_opt(1, 1, 1)
+        .and_then(|date| date.and_hms_opt(0, 0, 0))
+        .map(|naive| naive.and_utc())
+        .unwrap_or(DateTime::<Utc>::MIN_UTC)
 }
 
 //#endregion

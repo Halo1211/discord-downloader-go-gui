@@ -682,12 +682,21 @@ fn complete_config_value(
     shapes: &TemplateShapes,
 ) -> std::result::Result<Value, serde_json::Error> {
     let sparse = serde_json::to_value(candidate)?;
-    Ok(complete_value(
+    let mut completed = complete_value(
         Some(&sparse),
         &shapes.some,
         Some(&shapes.none),
         Some(&shapes.expanded),
-    ))
+    );
+    // Go models `_constants` as a plain map, so a nil map completes to `{}`
+    // rather than `null` (old/gui_config.go:374-380); the dashboard renders
+    // the two differently.
+    if let Some(object) = completed.as_object_mut() {
+        if object.get("_constants").is_some_and(Value::is_null) {
+            object.insert("_constants".to_string(), Value::Object(Map::new()));
+        }
+    }
+    Ok(completed)
 }
 
 /// Merge the sparse serde output with the template shapes so every
@@ -873,6 +882,18 @@ fn opt_struct<T>(mode: TemplateMode, value: T) -> Option<T> {
     }
 }
 
+/// Mode for the value inside an expanded option-of-struct: only the
+/// immediate level is expanded, so nested option-of-struct fields keep
+/// their true absent (`null`) shape and completion still reports them as
+/// `null` (Go returns nil for a nil pointer at any depth).
+fn expanded_inner(mode: TemplateMode) -> TemplateMode {
+    if mode == TemplateMode::ExpandedOptions {
+        TemplateMode::NoneOptions
+    } else {
+        mode
+    }
+}
+
 fn sentinel_string() -> String {
     "x".to_string()
 }
@@ -1022,11 +1043,11 @@ fn template_source(mode: TemplateMode) -> Source {
         save_possible_duplicates: opt_bool(mode),
         delay_handling: opt(mode, 1),
         delay_handling_history: opt(mode, 1),
-        filters: opt_struct(mode, template_source_filters(mode)),
+        filters: opt_struct(mode, template_source_filters(expanded_inner(mode))),
         duplo: opt_bool(mode),
         duplo_threshold: opt(mode, 1.0),
-        log_links: opt_struct(mode, template_source_log(mode)),
-        log_messages: opt_struct(mode, template_source_log(mode)),
+        log_links: opt_struct(mode, template_source_log(expanded_inner(mode))),
+        log_messages: opt_struct(mode, template_source_log(expanded_inner(mode))),
     }
 }
 
@@ -1140,12 +1161,12 @@ fn template_config(mode: TemplateMode) -> Config {
         save_possible_duplicates: true,
         delay_handling: 1,
         delay_handling_history: 1,
-        filters: opt_struct(mode, template_source_filters(mode)),
+        filters: opt_struct(mode, template_source_filters(expanded_inner(mode))),
         duplo: true,
         duplo_threshold: 1.0,
-        log_links: opt_struct(mode, template_source_log(mode)),
-        log_messages: opt_struct(mode, template_source_log(mode)),
-        all: opt_struct(mode, template_source(mode)),
+        log_links: opt_struct(mode, template_source_log(expanded_inner(mode))),
+        log_messages: opt_struct(mode, template_source_log(expanded_inner(mode))),
+        all: opt_struct(mode, template_source(expanded_inner(mode))),
         all_blacklist_users: opt_strings(mode),
         all_blacklist_servers: opt_strings(mode),
         all_blacklist_categories: opt_strings(mode),

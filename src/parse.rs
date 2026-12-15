@@ -249,19 +249,69 @@ async fn get_json_bytes_with_headers(
     url: &str,
     headers: &[(&str, &str)],
 ) -> Result<(StatusCode, Vec<u8>)> {
-    let (host, addresses) = resolve_public_resolver_url(url).await?;
-    let pinned_client = client.build_for_target(&host, &addresses)?;
-    let mut request = pinned_client.get(url);
-    for (k, v) in headers {
-        request = request.header(*k, *v);
-    }
-    let resp = request
-        .send()
-        .await
-        .map_err(|e| safe_json_request_error(url, e))?;
+    let resp = send_with_guarded_redirects(client, url, headers).await?;
     let status = resp.status();
     let body = read_resolver_body(resp, url).await?;
     Ok((status, body))
+}
+
+/// Maximum redirect hops, matching Go's `http.Client` default (10).
+const MAX_RESOLVER_REDIRECTS: usize = 10;
+
+/// Sends a GET and follows redirects manually, re-validating every hop
+/// against the public-address policy. reqwest's own redirect handling is
+/// disabled because it would connect to a new host without that validation.
+/// Headers Go treats as sensitive are dropped on cross-host hops.
+async fn send_with_guarded_redirects(
+    client: &ResolverHttpClient,
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<reqwest::Response> {
+    let mut current = Url::parse(url).map_err(|err| anyhow!("invalid resolver URL: {err}"))?;
+    let mut headers: Vec<(&str, &str)> = headers.to_vec();
+    for _ in 0..=MAX_RESOLVER_REDIRECTS {
+        let (host, addresses) = resolve_public_resolver_url(current.as_str()).await?;
+        let pinned_client = client.build_for_target(&host, &addresses)?;
+        let mut request = pinned_client.get(current.clone());
+        for (key, value) in &headers {
+            request = request.header(*key, *value);
+        }
+        let resp = request
+            .send()
+            .await
+            .map_err(|e| safe_json_request_error(url, e))?;
+        if !resp.status().is_redirection() {
+            return Ok(resp);
+        }
+        let Some(location) = resp.headers().get(reqwest::header::LOCATION) else {
+            return Ok(resp);
+        };
+        let location = location.to_str().map_err(|_| {
+            anyhow!(
+                "GET {}: redirect location is not valid UTF-8",
+                safe_json_endpoint(url)
+            )
+        })?;
+        let next = current.join(location).map_err(|err| {
+            anyhow!(
+                "GET {}: invalid redirect location ({err})",
+                safe_json_endpoint(url)
+            )
+        })?;
+        if next.host_str() != current.host_str() {
+            headers.retain(|(key, _)| {
+                !matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "authorization" | "cookie" | "proxy-authorization"
+                )
+            });
+        }
+        current = next;
+    }
+    bail!(
+        "GET {}: stopped after {MAX_RESOLVER_REDIRECTS} redirects",
+        safe_json_endpoint(url)
+    )
 }
 
 fn decode_json<T: DeserializeOwned>(url: &str, body: &[u8]) -> Result<T> {
@@ -375,16 +425,7 @@ async fn get_text_with_headers(
     url: &str,
     headers: &[(&str, &str)],
 ) -> Result<TextResponse> {
-    let (host, addresses) = resolve_public_resolver_url(url).await?;
-    let pinned_client = client.build_for_target(&host, &addresses)?;
-    let mut request = pinned_client.get(url);
-    for (k, v) in headers {
-        request = request.header(*k, *v);
-    }
-    let resp = request
-        .send()
-        .await
-        .map_err(|e| safe_json_request_error(url, e))?;
+    let resp = send_with_guarded_redirects(client, url, headers).await?;
     let status = resp.status();
     let content_type = resp
         .headers()
@@ -393,8 +434,8 @@ async fn get_text_with_headers(
         .unwrap_or("")
         .to_string();
     let final_url = resp.url().clone();
-    // Redirects are disabled on the pinned client, so final_url remains the
-    // validated request URL.
+    // Every redirect hop was re-validated before being requested, so the
+    // final URL is still subject to the public-address policy.
     let body = read_resolver_body(resp, url).await?;
     Ok(TextResponse {
         status,
@@ -608,7 +649,8 @@ pub fn get_twitter_urls(input_url: &str) -> Result<HashMap<String, String>> {
         } else {
             pairs.push(("name".to_string(), "orig".to_string()));
         }
-        pairs.sort_by(|a, b| a.0.cmp(&b.0));
+        // Go's url.Values.Encode sorts by key *and* value.
+        pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
         let mut serializer = url::form_urlencoded::Serializer::new(String::new());
         for (k, v) in &pairs {
             serializer.append_pair(k, v);
@@ -1088,12 +1130,12 @@ fn ig_parse_node(node: &Value) -> Option<IgItem> {
     let typename = ig_str(node, "__typename");
     let video_url = ig_str(node, "video_url");
     if typename == "GraphQLVideo" || (!video_url.is_empty() && typename != "GraphQLImage") {
-        if !video_url.is_empty() {
-            return Some(IgItem {
-                url: video_url.to_string(),
-                is_video: true,
-            });
-        }
+        // A video item without a playable URL contributes nothing; it must
+        // not be downloaded as its thumbnail (Go adds no link for it).
+        return (!video_url.is_empty()).then(|| IgItem {
+            url: video_url.to_string(),
+            is_video: true,
+        });
     }
     let url = ig_best_image_url(node);
     if url.is_empty() {
@@ -1708,7 +1750,8 @@ pub async fn get_flickr_album_short_urls(url: &str) -> Result<HashMap<String, St
     // following redirects allowed a public short URL to reach an internal host.
     let client = ResolverHttpClient::default();
     let mut current = Url::parse(url).context("invalid short Flickr Album URL")?;
-    for _ in 0..5 {
+    // Go's http.Client follows up to 10 redirects by default.
+    for _ in 0..10 {
         let (host, addresses) = resolve_public_resolver_url(current.as_str()).await?;
         let pinned_client = client.build_for_target(&host, &addresses)?;
         let resp = pinned_client
@@ -1779,12 +1822,10 @@ pub fn get_legacy_tistory_urls(link: &str) -> Result<HashMap<String, String>> {
 /// (Go's `nil, nil`) when no usable `fname` is present.
 pub fn get_tistory_with_cdn_urls(url: &str) -> Result<HashMap<String, String>> {
     let parsed = Url::parse(url).map_err(|e| anyhow!("unable to parse Tistory URL: {e}"))?;
-    for (key, value) in parsed.query_pairs() {
-        if key == "fname" && !value.is_empty() {
-            if tistory_legacy_re().is_match(&value) {
-                return get_legacy_tistory_urls(&value);
-            }
-            break;
+    // Go reads only the first `fname` value (`val[0]`), even when it is empty.
+    if let Some((_, value)) = parsed.query_pairs().find(|(key, _)| key == "fname") {
+        if !value.is_empty() && tistory_legacy_re().is_match(&value) {
+            return get_legacy_tistory_urls(&value);
         }
     }
     Ok(HashMap::new())
@@ -2345,8 +2386,11 @@ mod tests {
         );
     }
 
+    // Resolver requests follow redirects like Go's http.Client, but every hop
+    // is re-validated first (send_with_guarded_redirects;
+    // resolve_public_resolver_url has its own rejection tests).
     #[tokio::test]
-    async fn resolver_requests_do_not_follow_unvalidated_redirects() {
+    async fn resolver_requests_follow_validated_redirects() {
         let _guard = crate::common::test_support::lock_global_state();
         use std::sync::Arc;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -2375,11 +2419,11 @@ mod tests {
         set_allow_private_test_hosts(true);
         let response = get_text_with_headers(&test_client(), &redirect, &[])
             .await
-            .expect("redirect response should be returned without following it");
+            .expect("redirect should be followed after hop validation");
         set_allow_private_test_hosts(false);
 
-        assert_eq!(response.status, axum::http::StatusCode::FOUND);
-        assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+        assert_eq!(response.status, axum::http::StatusCode::OK);
+        assert_eq!(target_hits.load(Ordering::SeqCst), 1);
     }
 
     // Regression for review3 #5: a malformed resolver URL must not leak its

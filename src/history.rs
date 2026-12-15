@@ -751,43 +751,77 @@ pub fn effective_history_download_workers() -> usize {
 /// Go's incremental-checkpoint decision: only when both raw range arguments
 /// are empty (before any conversion).
 fn uses_incremental_checkpoint(before: &str, since: &str) -> bool {
-    before.trim().is_empty() && since.trim().is_empty()
+    // Go compares the raw strings (old/history.go:641).
+    before.is_empty() && since.is_empty()
+}
+
+fn history_status_logging_enabled(
+    source: &crate::config::Source,
+    cfg: &crate::config::Config,
+) -> bool {
+    source
+        .output_history_status
+        .unwrap_or(cfg.output_history_status)
+}
+
+fn history_progress_log_line(
+    before_time: Option<chrono::DateTime<chrono::Utc>>,
+    total_downloads: i64,
+    total_filesize: i64,
+    total_messages: usize,
+) -> Option<String> {
+    let before_time = before_time?;
+    let local_before_time = before_time.with_timezone(&chrono::Local);
+    Some(format!(
+        "Requesting more, \t{} downloaded ({}), \t{} processed, \tsearching before {} ago ({})",
+        common::format_number(total_downloads),
+        humansize::format_size(total_filesize.max(0) as u64, humansize::DECIMAL),
+        common::format_number(total_messages as i64),
+        common::time_since_short(before_time),
+        local_before_time.format("%Y-%m-%d"),
+    ))
 }
 
 /// Convert a history range argument (snowflake, `YYYY-MM-DD`, or duration such
 /// as `1h`) to a snowflake, mirroring Go's `handleHistory` range conversion.
 pub fn history_range_to_snowflake(value: &str) -> String {
-    let value = value.trim().to_lowercase();
+    // Go does not lowercase: the grammar is case-sensitive.
+    let value = value.trim();
     if value.is_empty() {
         return String::new();
     }
-    if common::is_numeric(&value) {
-        return value;
+    if common::is_numeric(value) {
+        return value.to_string();
     }
-    let datetime = if common::is_date(&value) {
-        chrono::NaiveDate::parse_from_str(&value, "%Y-%m-%d")
+    let datetime = if common::is_date(value) {
+        chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d")
             .ok()
             .and_then(|date| date.and_hms_opt(0, 0, 0))
             .and_then(|naive| {
                 use chrono::TimeZone;
                 chrono::Local.from_local_datetime(&naive).earliest()
             })
-    } else if let Ok(duration) = humantime::parse_duration(&value) {
-        chrono::Duration::from_std(duration)
-            .ok()
-            .map(|duration| chrono::Local::now() - duration)
+    } else if let Some(duration) = crate::commands::parse_go_duration(value) {
+        // Go's time.ParseDuration grammar (humantime accepts more forms).
+        Some(chrono::Local::now() - duration)
     } else {
         None
     };
-    datetime
-        .map(|datetime| {
-            const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
-            let millis = datetime
-                .timestamp_millis()
-                .saturating_sub(DISCORD_EPOCH_MS)
-                .max(0);
-            ((millis as u64) << 22).to_string()
-        })
+    let Some(datetime) = datetime else {
+        return String::new();
+    };
+    const DISCORD_EPOCH_MS: i64 = 1_420_070_400_000;
+    let millis = datetime
+        .timestamp_millis()
+        .saturating_sub(DISCORD_EPOCH_MS);
+    // Go's discordTimestampToSnowflake rejects out-of-range timestamps
+    // instead of wrapping the shift.
+    if millis < 0 || millis > (i64::MAX >> 22) {
+        return String::new();
+    }
+    (millis as u64)
+        .checked_shl(22)
+        .map(|snowflake| snowflake.to_string())
         .unwrap_or_default()
 }
 
@@ -1017,29 +1051,74 @@ async fn archived_thread_ids(
             format!("{api_base}/api/v10/channels/{channel_id}/users/@me/threads/archived/private")
         }
     };
-    let client = reqwest::Client::new();
+    // BUGFIX: the archived-thread endpoint bypasses Serenity's Http client,
+    // so configure the same discordTimeout explicitly for this raw REST path.
+    let timeout = common::safe_configured_duration(
+        crate::config::get().discord_timeout,
+        Duration::from_secs(1),
+    );
+    let mut client_builder = reqwest12::Client::builder();
+    if !timeout.is_zero() {
+        client_builder = client_builder.timeout(timeout);
+    }
+    let client = match client_builder.build() {
+        Ok(client) => client,
+        Err(err) => {
+            tracing::warn!("Could not configure archived-thread client: {err}");
+            return Vec::new();
+        }
+    };
     let token = http.token().to_string();
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
     let mut before: Option<chrono::DateTime<chrono::Utc>> = None;
     loop {
-        let mut request = client
-            .get(&endpoint)
-            // BUGFIX(review-2026-12): serenity's `Http::token()` already
-            // includes the `Bot ` prefix; adding it again produced an invalid
-            // `Authorization: Bot Bot ...` header.
-            .header(reqwest::header::AUTHORIZATION, token.as_str())
-            .header(reqwest::header::USER_AGENT, crate::parse::SNEAKY_USER_AGENT)
-            .query(&[("limit", "100")]);
-        if let Some(before) = before {
-            request = request.query(&[("before", archived_threads_before_param(before))]);
-        }
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(err) => {
-                tracing::warn!("Could not fully index archived threads: {err}");
-                break;
+        // Discord rate-limits this endpoint heavily; retry 429/5xx with the
+        // server-provided Retry-After instead of silently truncating the list.
+        let response = 'request: {
+            let mut attempt = 0u32;
+            loop {
+                attempt += 1;
+                let mut request = client
+                    .get(&endpoint)
+                    // BUGFIX(review-2026-12): serenity's `Http::token()` already
+                    // includes the `Bot ` prefix; adding it again produced an invalid
+                    // `Authorization: Bot Bot ...` header.
+                    .header(reqwest12::header::AUTHORIZATION, token.as_str())
+                    .header(reqwest12::header::USER_AGENT, crate::parse::SNEAKY_USER_AGENT)
+                    .query(&[("limit", "100")]);
+                if let Some(before) = before {
+                    request = request.query(&[("before", archived_threads_before_param(before))]);
+                }
+                match request.send().await {
+                    Ok(response)
+                        if (response.status().as_u16() == 429
+                            || response.status().is_server_error())
+                            && attempt <= 5 =>
+                    {
+                        let delay = response
+                            .headers()
+                            .get(reqwest12::header::RETRY_AFTER)
+                            .and_then(|value| value.to_str().ok())
+                            .and_then(|value| value.parse::<f64>().ok())
+                            .unwrap_or(1.0)
+                            .clamp(0.1, 30.0);
+                        tracing::warn!(
+                            "Archived-thread request got HTTP {}; retrying in {delay:.1}s",
+                            response.status()
+                        );
+                        tokio::time::sleep(Duration::from_secs_f64(delay)).await;
+                    }
+                    Ok(response) => break 'request Some(response),
+                    Err(err) => {
+                        tracing::warn!("Could not fully index archived threads: {err}");
+                        break 'request None;
+                    }
+                }
             }
+        };
+        let Some(response) = response else {
+            break;
         };
         if !response.status().is_success() {
             tracing::warn!(
@@ -1204,7 +1283,7 @@ pub async fn handle_history(
         return -1;
     };
     let history_job = get_history_jobs_store().and_then(|store| store.get(subject_channel_id));
-    let status_channel_id = history_job
+    let origin_channel_id = history_job
         .as_ref()
         .map(|job| job.origin_channel.as_str())
         .filter(|channel| !channel.is_empty())
@@ -1216,7 +1295,7 @@ pub async fn handle_history(
         .and_then(|message_id| message_id.parse::<u64>().ok())
         .filter(|message_id| *message_id != 0)
         .and_then(|message_id| {
-            status_channel_id
+            origin_channel_id
                 .parse::<u64>()
                 .ok()
                 .map(|c| (c, message_id))
@@ -1228,6 +1307,13 @@ pub async fn handle_history(
         http.get_message(channel_id, message_id).await.ok()
     } else {
         None
+    };
+    // Go: statusChannelID = subjectChannelID unless the commanding message
+    // exists (old/history.go:504-508). Autorun jobs have origin "AUTORUN".
+    let status_channel_id = if commanding_message.is_some() {
+        origin_channel_id
+    } else {
+        subject_channel_id.to_string()
     };
     let mut response_message = None;
 
@@ -1351,6 +1437,11 @@ pub async fn handle_history(
         }
         return -1;
     }
+    // BUGFIX: Go resolves the source-level override (falling back to the
+    // global setting) before deciding whether history progress belongs in
+    // console logs. This gate intentionally does not affect Discord status
+    // messages or the persisted HistoryJob lifecycle.
+    let log_history_status = history_status_logging_enabled(&resolved_source.source, &cfg);
     let is_command_job = history_job
         .as_ref()
         .is_some_and(|job| job.target_commanding_message_id.is_some());
@@ -1397,6 +1488,7 @@ pub async fn handle_history(
         let mut channel_since = history_range_to_snowflake(since);
         let mut channel_cache = HistoryCache::default();
         let mut before_id = channel_before.clone();
+        let mut before_time = None;
         if use_incremental_checkpoint {
             channel_cache = open_history_cache(&channel);
             let resume = checkpoint_resume(&channel_cache);
@@ -1463,10 +1555,31 @@ pub async fn handle_history(
                     break;
                 }
             }
+            // BUGFIX: Go reports page progress whenever another page is
+            // requested; this is independent of historyRequestDelay.
+            if log_history_status {
+                if let Some(progress) = history_progress_log_line(
+                    before_time,
+                    total_downloads,
+                    total_filesize,
+                    total_messages,
+                ) {
+                    log(progress);
+                }
+            }
             if cfg.history_request_delay > 0 {
+                if log_history_status {
+                    log(format!(
+                        "Delaying next batch request for {} seconds...",
+                        cfg.history_request_delay
+                    ));
+                }
                 if wait_for_history_request_delay(
                     subject_channel_id,
-                    Duration::from_secs(cfg.history_request_delay.max(0) as u64),
+                    common::safe_configured_duration(
+                        cfg.history_request_delay,
+                        Duration::from_secs(1),
+                    ),
                 )
                 .await
                 {
@@ -1488,6 +1601,23 @@ pub async fn handle_history(
             {
                 Ok(messages) => messages,
                 Err(error) => {
+                    // Go sends an error embed to the status channel when
+                    // status reporting is enabled (old/history.go:884-897).
+                    if send_status {
+                        if let Err(send_error) = emit_history_status(
+                            &http,
+                            &status_channel_id,
+                            commanding_message.as_ref(),
+                            &mut response_message,
+                            &format!(
+                                "Encountered an error requesting messages for {channel}: {error}"
+                            ),
+                        )
+                        .await
+                        {
+                            log(format!("Failed to send error message:\t{send_error}"));
+                        }
+                    }
                     log(format!("Error requesting messages:\t{error}"));
                     channel_status = HistoryStatus::ErrorRequesting;
                     break;
@@ -1522,6 +1652,9 @@ pub async fn handle_history(
             }
             if let Some(last) = messages.last() {
                 before_id = last.id.to_string();
+                before_time = chrono::DateTime::parse_from_rfc3339(&last.timestamp.to_string())
+                    .ok()
+                    .map(|timestamp| timestamp.with_timezone(&chrono::Utc));
             }
 
             let mut messages_to_process = Vec::new();
@@ -1769,6 +1902,55 @@ mod tests {
         previous
     }
 
+    #[test]
+    fn history_status_logging_uses_source_override_then_global_default() {
+        let cfg = crate::config::Config {
+            output_history_status: false,
+            ..Default::default()
+        };
+        assert!(
+            !history_status_logging_enabled(&crate::config::Source::default(), &cfg),
+            "global outputHistoryStatus=false was ignored"
+        );
+        assert!(
+            history_status_logging_enabled(
+                &crate::config::Source {
+                    output_history_status: Some(true),
+                    ..Default::default()
+                },
+                &cfg
+            ),
+            "source outputHistoryStatus=true did not override the global setting"
+        );
+        assert!(
+            !history_status_logging_enabled(
+                &crate::config::Source {
+                    output_history_status: Some(false),
+                    ..Default::default()
+                },
+                &crate::config::Config {
+                    output_history_status: true,
+                    ..Default::default()
+                }
+            ),
+            "source outputHistoryStatus=false did not override the global setting"
+        );
+    }
+
+    #[test]
+    fn history_page_progress_is_available_without_a_configured_delay() {
+        let before_time = chrono::Utc::now() - chrono::Duration::minutes(5);
+        let progress = history_progress_log_line(Some(before_time), 2, 1024, 12)
+            .expect("a completed page should report progress before the next request");
+        assert!(progress.contains("2 downloaded"));
+        assert!(progress.contains("12 processed"));
+        assert!(progress.contains("searching before"));
+        assert!(
+            history_progress_log_line(None, 0, 0, 0).is_none(),
+            "the first request should not report nonexistent prior-page progress"
+        );
+    }
+
     fn restore_store(previous: Option<Arc<HistoryJobStore>>) {
         *HISTORY_JOBS.write().unwrap_or_else(|e| e.into_inner()) = previous;
     }
@@ -1965,7 +2147,8 @@ mod tests {
             );
         }
         assert!(uses_incremental_checkpoint("", ""));
-        assert!(uses_incremental_checkpoint("  ", " "));
+        // Go compares the raw strings, so whitespace still counts as a filter.
+        assert!(!uses_incremental_checkpoint("  ", " "));
     }
 
     #[test]

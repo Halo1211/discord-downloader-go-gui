@@ -82,8 +82,8 @@ struct RequestTimeout(Duration);
 pub const GUI_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// `projectVersion` from the Go `vars.go`; the dashboard renders it as
-/// `v<version>`.
-pub const PROJECT_VERSION: &str = "1.0.1";
+/// `v<version>`. Single source of truth: `config::PROJECT_VERSION`.
+pub const PROJECT_VERSION: &str = crate::config::PROJECT_VERSION;
 
 const PLACEHOLDER_TOKEN: &str = "REPLACE_WITH_YOUR_TOKEN_OR_DELETE_LINE";
 const GUI_HTML: &str = include_str!("../assets/index.html");
@@ -180,7 +180,11 @@ fn html_escape(input: &str) -> String {
 
 fn gui_time(value: Option<DateTime<Utc>>) -> String {
     match value {
-        Some(time) => time.to_rfc3339_opts(SecondsFormat::Secs, true),
+        // Go's time.RFC3339 keeps the value's location; the port stores Utc
+        // instants, so render them in the local zone like Go's time.Now().
+        Some(time) => time
+            .with_timezone(&chrono::Local)
+            .to_rfc3339_opts(SecondsFormat::Secs, false),
         None => String::new(),
     }
 }
@@ -474,6 +478,11 @@ pub fn should_auto_start_gui_runtime() -> bool {
 // Address validation / Host check
 // ---------------------------------------------------------------------
 
+/// `validOptionalPort` from Go's `net.SplitHostPort`: empty or all digits.
+fn valid_optional_port(port: &str) -> bool {
+    port.is_empty() || port.bytes().all(|byte| byte.is_ascii_digit())
+}
+
 fn split_host_port(address: &str) -> std::result::Result<(String, String), String> {
     if let Some(rest) = address.strip_prefix('[') {
         let Some(close) = rest.find(']') else {
@@ -483,6 +492,9 @@ fn split_host_port(address: &str) -> std::result::Result<(String, String), Strin
         let port = rest[close + 1..]
             .strip_prefix(':')
             .ok_or_else(|| "missing port".to_string())?;
+        if !valid_optional_port(port) {
+            return Err("invalid port".to_string());
+        }
         return Ok((host.to_string(), port.to_string()));
     }
     let Some((host, port)) = address.rsplit_once(':') else {
@@ -490,6 +502,9 @@ fn split_host_port(address: &str) -> std::result::Result<(String, String), Strin
     };
     if host.contains(':') || host.contains('[') || host.contains(']') {
         return Err("too many colons in address".to_string());
+    }
+    if !valid_optional_port(port) {
+        return Err("invalid port".to_string());
     }
     Ok((host.to_string(), port.to_string()))
 }
@@ -685,8 +700,10 @@ pub fn config_file_path() -> String {
 }
 
 fn current_status_snapshot() -> GuiStatusSnapshot {
-    let provider = STATUS_PROVIDER.read();
-    match provider.as_ref() {
+    // Clone out of the lock first: a provider that re-enters
+    // set/clear_status_provider would otherwise deadlock.
+    let provider = STATUS_PROVIDER.read().clone();
+    match provider {
         Some(provider) => provider(),
         None => GuiStatusSnapshot::default(),
     }
@@ -1033,9 +1050,16 @@ pub fn decode_json_limited<T: DeserializeOwned>(bytes: &[u8]) -> std::result::Re
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let value = serde_json::Value::deserialize(&mut decoder)
         .map_err(|err| format!("invalid request: {err}"))?;
-    decoder
-        .end()
-        .map_err(|err| format!("invalid request: {err}"))?;
+    // Go's guiDecodeJSON decodes a second value only to reject it: a second
+    // value is "multiple JSON values are not allowed", trailing garbage keeps
+    // its parse error.
+    match serde_json::Value::deserialize(&mut decoder) {
+        Ok(_) => {
+            return Err("invalid request: multiple JSON values are not allowed".to_string());
+        }
+        Err(err) if err.is_eof() => {}
+        Err(err) => return Err(format!("invalid request: {err}")),
+    }
     T::deserialize(crate::config::CaseInsensitiveValue(value))
         .map_err(|err| format!("invalid request: {err}"))
 }
@@ -1177,7 +1201,9 @@ pub async fn gui_server_running() -> bool {
 }
 
 fn open_system_browser(url: &str) {
-    if let Err(err) = open::that(url) {
+    // Detached like Go's `go openSystemBrowser(...)`: the launcher can block
+    // for the browser's lifetime and must not pin a Tokio worker.
+    if let Err(err) = open::that_detached(url) {
         tracing::warn!("Open {url} manually ({err})");
     }
 }
@@ -1514,7 +1540,10 @@ mod tests {
             .await
             .expect("body reads");
         let body = String::from_utf8_lossy(&bytes);
-        assert!(body.contains("\"version\":\"1.0.1\""), "got: {body}");
+        assert!(
+            body.contains(&format!("\"version\":\"{}\"", crate::config::PROJECT_VERSION)),
+            "got: {body}"
+        );
         assert!(body.contains("\"queueStopped\":true"), "got: {body}");
         assert!(body.contains("\"username\":\"Starting\""), "got: {body}");
     }

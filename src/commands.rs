@@ -90,12 +90,57 @@ pub fn is_commandable_channel(msg: &Message, cfg: &Config) -> bool {
     if is_admin {
         return true;
     }
-    let source = crate::downloads::source_for_message(msg, cfg);
-    // commandable if source explicitly allows commands, or user is bot admin / self.
-    if source.allow_commands.unwrap_or(false) {
-        return true;
+    let channel_info = cached_source_channel_info(&channel_id);
+    let resolved =
+        crate::downloads::resolve_source_for_message_with_channel_info(msg, &channel_info, cfg);
+    // BUGFIX(review-2026-12): Go only allows admins/self through the source
+    // branch when getSource matched a non-empty, unblocked source.
+    if !resolved.matched || resolved.blocked {
+        return false;
     }
-    is_bot_admin(msg, cfg)
+    // commandable if source explicitly allows commands, or user is bot admin / self.
+    resolved.source.allow_commands == Some(true) || is_bot_admin(msg, cfg)
+}
+
+/// Pure part of [`cached_source_channel_info`]: the channel metadata Go's
+/// `getSource` reads, with `parent` only needed for threads (their category is
+/// the thread parent's parent).
+fn source_channel_info_from(
+    channel: Option<crate::discord::ChannelInfo>,
+    parent: Option<crate::discord::ChannelInfo>,
+) -> crate::downloads::SourceChannelInfo {
+    let mut channel_info = crate::downloads::SourceChannelInfo::default();
+    if let Some(channel) = channel {
+        channel_info.guild_id = (!channel.guild_id.is_empty()).then_some(channel.guild_id);
+        channel_info.parent_id = (!channel.parent_id.is_empty()).then_some(channel.parent_id);
+        channel_info.category_id = match channel.kind {
+            serenity::all::ChannelType::NewsThread
+            | serenity::all::ChannelType::PublicThread
+            | serenity::all::ChannelType::PrivateThread => parent
+                .and_then(|parent| (!parent.parent_id.is_empty()).then_some(parent.parent_id)),
+            _ => channel_info.parent_id.clone(),
+        };
+    }
+    channel_info
+}
+
+/// Cached metadata for source resolution: the channel's parent, the resolved
+/// category (a thread's parent's parent) and the guild id. Shared by
+/// commandability and prefix resolution so both use the same source matching.
+fn cached_source_channel_info(channel_id: &str) -> crate::downloads::SourceChannelInfo {
+    let channel = crate::discord::cached_channel_info(channel_id);
+    let parent = channel
+        .as_ref()
+        .filter(|channel| {
+            matches!(
+                channel.kind,
+                serenity::all::ChannelType::NewsThread
+                    | serenity::all::ChannelType::PublicThread
+                    | serenity::all::ChannelType::PrivateThread
+            )
+        })
+        .and_then(|channel| crate::discord::cached_channel_info(&channel.parent_id));
+    source_channel_info_from(channel, parent)
 }
 
 fn admin_channel_matches(channel: &crate::config::AdminChannel, channel_id: &str) -> bool {
@@ -131,7 +176,17 @@ pub fn is_bot_admin(msg: &Message, cfg: &Config) -> bool {
 fn command_prefix_for_message(msg: &Message, cfg: &Config) -> String {
     // BUGFIX(review-2026-12): a matched source's missing prefix falls straight
     // back to the global prefix; only a source miss consults admin channels.
-    let resolved = crate::downloads::resolve_source_for_message(msg, None, cfg);
+    // BUGFIX(review-2026-12b): resolve with the cached channel metadata
+    // (parent/category/guild) like `is_commandable_channel` and Go's
+    // `getSource(m.Message)`; resolving without it missed server/category/
+    // thread-parent sources and used the wrong prefix for their commands.
+    let channel_id = msg.channel_id.to_string();
+    let channel_info = cached_source_channel_info(&channel_id);
+    let resolved = crate::downloads::resolve_source_for_message_with_channel_info(
+        msg,
+        &channel_info,
+        cfg,
+    );
     if resolved.matched && !resolved.blocked {
         if let Some(prefix) = resolved.source.command_prefix.as_ref() {
             if !prefix.is_empty() {
@@ -139,7 +194,6 @@ fn command_prefix_for_message(msg: &Message, cfg: &Config) -> String {
             }
         }
     } else {
-        let channel_id = msg.channel_id.to_string();
         for ac in &cfg.admin_channels {
             let matched = (!ac.channel_id.is_empty() && ac.channel_id == channel_id)
                 || ac
@@ -207,7 +261,11 @@ fn get_bound_channels(cfg: &Config) -> Vec<String> {
 }
 
 fn stats_allowed_for_message(msg: &Message, cfg: &Config) -> bool {
-    let resolved = crate::downloads::resolve_source_for_message(msg, None, cfg);
+    // Go's getSource uses the state channel info (parent/thread category), so
+    // pass the cached metadata instead of an empty SourceChannelInfo.
+    let channel_info = cached_source_channel_info(&msg.channel_id.to_string());
+    let resolved =
+        crate::downloads::resolve_source_for_message_with_channel_info(msg, &channel_info, cfg);
     resolved.matched && !resolved.blocked && resolved.source.allow_commands == Some(true)
 }
 
@@ -221,51 +279,82 @@ fn push_unique_channel(channels: &mut Vec<String>, channel_id: &str) {
     }
 }
 
-fn source_matches_history_snapshot_channel(
+pub(crate) fn resolve_source_for_registered_channel(
     cfg: &Config,
-    channel: &crate::discord::HistoryChannelInfo,
-) -> bool {
-    let Ok(channel_id) = channel.id.parse::<u64>() else {
-        return false;
-    };
-    let mut source_cfg = cfg.clone();
+    channel_id: &str,
+    channel: Option<&crate::discord::HistoryChannelInfo>,
+) -> Option<crate::downloads::ResolvedSource> {
+    let channel_snowflake = channel_id.parse::<u64>().ok()?;
+    if channel_snowflake == 0 {
+        return None;
+    }
     // Go's getSource only considers user rules when the message has an author;
-    // registered-channel snapshots do not have one.
-    source_cfg.users.clear();
+    // registered-channel snapshots do not have one. Avoid cloning the whole
+    // configuration per channel when there are no user sources to clear.
+    let mut cleared_cfg;
+    let source_cfg = if cfg.users.is_empty() {
+        cfg
+    } else {
+        cleared_cfg = cfg.clone();
+        cleared_cfg.users.clear();
+        &cleared_cfg
+    };
     let mut message = Message::default();
-    message.channel_id = ChannelId::new(channel_id);
+    message.channel_id = ChannelId::new(channel_snowflake);
     message.guild_id = channel
-        .guild_id
-        .parse::<u64>()
-        .ok()
+        .and_then(|channel| channel.guild_id.parse::<u64>().ok())
         .map(serenity::model::id::GuildId::new);
     let info = crate::downloads::SourceChannelInfo {
-        parent_id: (!channel.parent_id.is_empty()).then(|| channel.parent_id.clone()),
-        category_id: (!channel.category_id.is_empty()).then(|| channel.category_id.clone()),
-        guild_id: (!channel.guild_id.is_empty()).then(|| channel.guild_id.clone()),
+        parent_id: channel
+            .filter(|channel| !channel.parent_id.is_empty())
+            .map(|channel| channel.parent_id.clone()),
+        category_id: channel
+            .filter(|channel| !channel.category_id.is_empty())
+            .map(|channel| channel.category_id.clone()),
+        guild_id: channel
+            .filter(|channel| !channel.guild_id.is_empty())
+            .map(|channel| channel.guild_id.clone()),
     };
     let resolved = crate::downloads::resolve_source_for_message_with_channel_info(
         &message,
         &info,
         &source_cfg,
     );
-    resolved.matched && !resolved.blocked
+    (resolved.matched && !resolved.blocked).then_some(resolved)
 }
 
-/// Pure expansion of registered source IDs over a cached channel snapshot.
+fn source_matches_history_snapshot_channel(
+    cfg: &Config,
+    channel: &crate::discord::HistoryChannelInfo,
+) -> bool {
+    resolve_source_for_registered_channel(cfg, &channel.id, Some(channel)).is_some()
+}
+
+fn push_unique_channel_source<'a>(
+    channels: &mut Vec<(String, &'a crate::config::Source)>,
+    channel_id: &str,
+    source: &'a crate::config::Source,
+) {
+    if !channel_id.is_empty() && !channels.iter().any(|(current, _)| current == channel_id) {
+        channels.push((channel_id.to_string(), source));
+    }
+}
+
+/// Pure expansion of registered source IDs (paired with the source that
+/// registered them) over a cached channel snapshot.
 // BUGFIX(review-2026-12): include server/category source descendants and all-mode
 // channels, rather than only direct channel bindings.
-fn registered_channels_from_snapshot(
-    cfg: &Config,
+fn registered_channel_sources_from_snapshot<'a>(
+    cfg: &'a Config,
     snapshot: &crate::discord::HistoryChannelSnapshot,
-) -> Vec<String> {
+) -> Vec<(String, &'a crate::config::Source)> {
     let mut out = Vec::new();
-    if cfg.all.is_some() {
+    if let Some(all_source) = cfg.all.as_ref() {
         for channel in &snapshot.channels {
             if channel.can_read_message_history
                 && source_matches_history_snapshot_channel(cfg, channel)
             {
-                push_unique_channel(&mut out, &channel.id);
+                push_unique_channel_source(&mut out, &channel.id, all_source);
             }
         }
         return out;
@@ -273,25 +362,28 @@ fn registered_channels_from_snapshot(
 
     for source in &cfg.servers {
         let mut server_ids = Vec::new();
-        if !source.server_id.is_empty() {
+        // Go only registers a direct ID when it is numeric (old/config.go:1986).
+        if common::is_numeric(&source.server_id) {
             server_ids.push(source.server_id.as_str());
         }
         if let Some(ids) = &source.server_ids {
             server_ids.extend(ids.iter().map(String::as_str));
         }
         for channel in &snapshot.channels {
+            // Go registers every guild channel with read-history permission,
+            // without filtering by channel type (old/config.go:1978-1995).
             if channel.can_read_message_history
-                && is_history_text_channel(channel.kind)
                 && server_ids.iter().any(|server| *server == channel.guild_id)
             {
-                push_unique_channel(&mut out, &channel.id);
+                push_unique_channel_source(&mut out, &channel.id, source);
             }
         }
     }
 
     for source in &cfg.categories {
         let mut category_ids = Vec::new();
-        if !source.category_id.is_empty() {
+        // Go only registers a direct ID when it is numeric (old/config.go:2012).
+        if common::is_numeric(&source.category_id) {
             category_ids.push(source.category_id.as_str());
         }
         if let Some(ids) = &source.category_ids {
@@ -303,32 +395,33 @@ fn registered_channels_from_snapshot(
                     .iter()
                     .any(|category| *category == channel.parent_id)
             {
-                push_unique_channel(&mut out, &channel.id);
+                push_unique_channel_source(&mut out, &channel.id, source);
             }
         }
     }
 
     for source in &cfg.channels {
-        push_unique_channel(&mut out, &source.channel_id);
+        // Go only registers a direct ID when it is numeric (old/config.go:2027).
+        if common::is_numeric(&source.channel_id) {
+            push_unique_channel_source(&mut out, &source.channel_id, source);
+        }
         if let Some(ids) = &source.channel_ids {
             for id in ids {
-                push_unique_channel(&mut out, id);
+                push_unique_channel_source(&mut out, id, source);
             }
         }
     }
     out
 }
 
-fn is_history_text_channel(kind: serenity::all::ChannelType) -> bool {
-    matches!(
-        kind,
-        serenity::all::ChannelType::Text
-            | serenity::all::ChannelType::News
-            | serenity::all::ChannelType::Forum
-            | serenity::all::ChannelType::NewsThread
-            | serenity::all::ChannelType::PrivateThread
-            | serenity::all::ChannelType::PublicThread
-    )
+pub(crate) fn registered_channels_from_snapshot(
+    cfg: &Config,
+    snapshot: &crate::discord::HistoryChannelSnapshot,
+) -> Vec<String> {
+    registered_channel_sources_from_snapshot(cfg, snapshot)
+        .into_iter()
+        .map(|(channel_id, _)| channel_id)
+        .collect()
 }
 
 fn get_bound_categories_count(cfg: &Config) -> usize {
@@ -421,7 +514,7 @@ fn parse_history_target_date_or_snowflake(value: &str) -> Option<String> {
 /// sequence of decimal numbers with an optional fraction and a unit suffix
 /// (`ns`, `us`, `µs`, `ms`, `s`, `m`, `h`). Unlike `humantime`, spaces,
 /// long unit names and bare numbers are rejected, matching Go.
-fn parse_go_duration(value: &str) -> Option<chrono::Duration> {
+pub(crate) fn parse_go_duration(value: &str) -> Option<chrono::Duration> {
     let text = value.trim();
     let (negative, mut rest) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -430,6 +523,10 @@ fn parse_go_duration(value: &str) -> Option<chrono::Duration> {
     };
     if rest.is_empty() {
         return None;
+    }
+    // Go's time.ParseDuration special-cases a bare "0" (no unit).
+    if rest == "0" {
+        return Some(chrono::Duration::zero());
     }
     const UNITS: [(&str, f64); 8] = [
         ("ns", 1.0),
@@ -522,8 +619,10 @@ async fn cmd_ping(http: &Http, msg: &Message, cc: &CommandContext) {
     }
 }
 
-async fn cmd_help(http: &Http, msg: &Message, cc: &CommandContext) {
+async fn cmd_help(http: &Http, msg: &Message, cc: &CommandContext, cfg: &Config) {
     let mut content = String::new();
+    // Go hides Admin-category commands from non-admins (old/commands.go:97).
+    let is_admin = is_bot_admin(msg, cfg);
     let commands = [
         ("ping", "Pings the bot", vec!["test"]),
         ("help", "Outputs this help menu", vec!["commands"]),
@@ -541,6 +640,9 @@ async fn cmd_help(http: &Http, msg: &Message, cc: &CommandContext) {
         ("exit", "Kills the bot", vec!["reload", "kill"]),
     ];
     for (name, desc, aliases) in commands {
+        if !is_admin && matches!(name, "history" | "exit") {
+            continue;
+        }
         content.push_str(&format!("• \"{}\" : {}\n", name, desc));
         if !aliases.is_empty() {
             content.push_str(&format!("• Aliases: \"{}\"\n", aliases.join("\", \"")));
@@ -584,7 +686,9 @@ async fn cmd_status(http: &Http, msg: &Message, cc: &CommandContext, cfg: &Confi
     let mut message = message;
     // BUGFIX(review-2026-12): include the source-specific settings section
     // emitted by Go's status command when this channel matches a source.
-    let resolved = crate::downloads::resolve_source_for_message(msg, None, cfg);
+    let channel_info = cached_source_channel_info(&msg.channel_id.to_string());
+    let resolved =
+        crate::downloads::resolve_source_for_message_with_channel_info(msg, &channel_info, cfg);
     if resolved.matched && !resolved.blocked {
         let settings = serde_json::to_string(&resolved.source).unwrap_or_else(|_| "{}".to_string());
         message.push_str(&format!("\n• **Channel Settings...** ```{settings}```"));
@@ -686,13 +790,6 @@ async fn resolve_history_targets(
             should_wipe_db = true;
         } else if lower == "cachewipe" || lower == "wipecache" {
             should_wipe_cache = true;
-        } else if lower == "all" {
-            for ch in get_all_registered_channels(cfg) {
-                if !channels.iter().any(|x| x == &ch) {
-                    channels.push(ch);
-                }
-            }
-            all = true;
         } else if let Some(v) = lower.strip_prefix("--before=") {
             if let Some(id) = parse_history_target_date_or_snowflake(v) {
                 before_id = id;
@@ -701,42 +798,52 @@ async fn resolve_history_targets(
             if let Some(id) = parse_history_target_date_or_snowflake(v) {
                 since_id = id;
             }
-        } else if common::is_numeric(&lower) {
-            // BUGFIX(review-2026-12): resolve guild IDs before category IDs and
-            // plain channels, matching Go's history target precedence.
-            let snapshot = crate::discord::history_channel_snapshot_for_target(&lower).await;
-            for channel in resolve_numeric_history_target(&lower, &snapshot) {
-                if !channels.iter().any(|existing| existing == &channel) {
-                    channels.push(channel);
-                }
-            }
         } else {
-            // alias resolution
-            for source in cfg
-                .channels
-                .iter()
-                .chain(cfg.categories.iter())
-                .chain(cfg.servers.iter())
-                .chain(cfg.users.iter())
-            {
-                let mut aliases: Vec<String> = Vec::new();
-                if let Some(a) = source.alias.as_ref() {
-                    aliases.push(a.clone());
+            // BUGFIX(review-2026-12): Go splits comma-separated targets
+            // (`history 111,222`), resolving each piece independently.
+            for target in lower.split(',').map(str::trim) {
+                if target.is_empty() {
+                    continue;
                 }
-                if let Some(list) = source.aliases.as_ref() {
-                    aliases.extend(list.clone());
-                }
-                if aliases.iter().any(|a| a.eq_ignore_ascii_case(&lower)) {
-                    if !source.channel_id.is_empty()
-                        && !channels.iter().any(|x| x == &source.channel_id)
-                    {
-                        channels.push(source.channel_id.clone());
+                if target == "all" {
+                    for ch in get_all_registered_channels(cfg) {
+                        if !channels.iter().any(|x| x == &ch) {
+                            channels.push(ch);
+                        }
                     }
-                    if let Some(ids) = source.channel_ids.as_ref() {
-                        for id in ids {
-                            if !id.is_empty() && !channels.iter().any(|x| x == id) {
-                                channels.push(id.clone());
-                            }
+                    all = true;
+                } else if common::is_numeric(target) {
+                    // BUGFIX(review-2026-12): resolve guild IDs before category
+                    // IDs and plain channels, matching Go's target precedence.
+                    let snapshot =
+                        crate::discord::history_channel_snapshot_for_target(target).await;
+                    for channel in resolve_numeric_history_target(target, &snapshot) {
+                        if !channels.iter().any(|existing| existing == &channel) {
+                            channels.push(channel);
+                        }
+                    }
+                } else {
+                    // Alias resolution over registered channels, matching Go:
+                    // `aliases` wins over `alias` when set, and server/category
+                    // sources are already expanded to their channels.
+                    let snapshot = crate::discord::history_channel_snapshot();
+                    for (channel_id, source) in
+                        registered_channel_sources_from_snapshot(cfg, &snapshot)
+                    {
+                        let matched = match source.aliases.as_ref() {
+                            Some(aliases) => aliases.iter().any(|alias| {
+                                !alias.is_empty()
+                                    && alias != " "
+                                    && alias.eq_ignore_ascii_case(target)
+                            }),
+                            None => source.alias.as_ref().is_some_and(|alias| {
+                                !alias.is_empty()
+                                    && alias != " "
+                                    && alias.eq_ignore_ascii_case(target)
+                            }),
+                        };
+                        if matched && !channels.iter().any(|existing| existing == &channel_id) {
+                            channels.push(channel_id);
                         }
                     }
                 }
@@ -772,12 +879,12 @@ async fn cmd_history(http: &Http, msg: &Message, cc: &CommandContext, cfg: &Conf
         return;
     }
 
-    // Subcommand: help/list
+    // Subcommand: help/list. Go recognises these at any argument position and
+    // suppresses job queueing (old/commands.go:233-248).
     if cc
         .args
-        .first()
-        .map(|s| s.eq_ignore_ascii_case("help") || s.eq_ignore_ascii_case("info"))
-        .unwrap_or(false)
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case("help") || s.eq_ignore_ascii_case("info"))
     {
         reply_embed_text(http, msg.channel_id, "Command - History Help", "Usage: history [channelId|alias|all] [--before=DATE|ID|DURATION] [--since=DATE|ID|DURATION] [cancel|dbwipe|cachewipe|list]").await;
         common::log_line(&common::lg(
@@ -788,16 +895,11 @@ async fn cmd_history(http: &Http, msg: &Message, cc: &CommandContext, cfg: &Conf
         ));
         return;
     }
-    if cc
-        .args
-        .first()
-        .map(|s| {
-            s.eq_ignore_ascii_case("list")
-                || s.eq_ignore_ascii_case("status")
-                || s.eq_ignore_ascii_case("output")
-        })
-        .unwrap_or(false)
-    {
+    if cc.args.iter().any(|s| {
+        s.eq_ignore_ascii_case("list")
+            || s.eq_ignore_ascii_case("status")
+            || s.eq_ignore_ascii_case("output")
+    }) {
         let Some(store) = history::get_history_jobs_store() else {
             reply_text(http, msg.channel_id, "No history job store initialized.").await;
             return;
@@ -980,7 +1082,7 @@ async fn cmd_history(http: &Http, msg: &Message, cc: &CommandContext, cfg: &Conf
             let job = HistoryJob {
                 status: HistoryStatus::Waiting,
                 origin_channel: msg.channel_id.to_string(),
-                origin_user: format!("{}#{}", cc.author_name, cc.author_id),
+                origin_user: crate::discord::get_user_identifier(&msg.author),
                 target_commanding_message_id: Some(msg.id.to_string()),
                 target_channel_id: channel.clone(),
                 target_before: before_id.clone(),
@@ -1091,7 +1193,7 @@ pub async fn handle_command_message_with_http(http: &Http, msg: &Message) -> Res
     }
     match cc.command.as_str() {
         "ping" | "test" => cmd_ping(http, msg, &cc).await,
-        "help" | "commands" => cmd_help(http, msg, &cc).await,
+        "help" | "commands" => cmd_help(http, msg, &cc, &cfg).await,
         "status" => cmd_status(http, msg, &cc, &cfg).await,
         "stats" => cmd_stats(http, msg, &cc, &cfg).await,
         "history" | "catalog" | "cache" => cmd_history(http, msg, &cc, &cfg).await,
@@ -1152,6 +1254,54 @@ mod ported_regression_tests {
             "arbitrary user became an administrator when the admin lists were empty"
         );
         assert!(own_admin, "the bot's own identity was not accepted");
+    }
+
+    #[test]
+    fn restricted_commands_require_a_matched_unblocked_source_for_admins() {
+        let _guard = lock_global_state();
+        let previous = crate::discord::current_discord_user();
+        crate::discord::set_discord_user_for_test(Some(test_user("8000")));
+
+        let mut cfg = Config::default();
+        cfg.allow_general_commands = false;
+        cfg.admins = vec!["9001".to_string()];
+        let admin = test_message("9001", "2000", "!ping");
+        let bot = test_message("8000", "2000", "!ping");
+
+        // Go requires getSource to match before its admin/self exception.
+        assert!(!is_commandable_channel(&admin, &cfg));
+        assert!(!is_commandable_channel(&bot, &cfg));
+
+        cfg.channels = vec![crate::config::Source {
+            channel_id: "2000".to_string(),
+            allow_commands: Some(false),
+            ..Default::default()
+        }];
+        assert!(is_commandable_channel(&admin, &cfg));
+        assert!(is_commandable_channel(&bot, &cfg));
+
+        // An explicitly blocked source is not eligible for the admin/self
+        // exception, but registered admin channels retain their earlier bypass.
+        cfg.channels.clear();
+        cfg.servers = vec![crate::config::Source {
+            server_id: "7000".to_string(),
+            server_blacklist: Some(vec!["2000".to_string()]),
+            ..Default::default()
+        }];
+        let mut blocked_admin = admin.clone();
+        blocked_admin.guild_id = Some(serenity::model::id::GuildId::new(7000));
+        let mut blocked_bot = bot.clone();
+        blocked_bot.guild_id = Some(serenity::model::id::GuildId::new(7000));
+        assert!(!is_commandable_channel(&blocked_admin, &cfg));
+        assert!(!is_commandable_channel(&blocked_bot, &cfg));
+
+        cfg.admin_channels = vec![crate::config::AdminChannel {
+            channel_id: "2000".to_string(),
+            ..Default::default()
+        }];
+        assert!(is_commandable_channel(&blocked_admin, &cfg));
+
+        crate::discord::set_discord_user_for_test(previous);
     }
 
     // Ported from bugfix_test.go:
@@ -1228,9 +1378,12 @@ mod ported_regression_tests {
             server_id: "1".to_string(),
             ..Default::default()
         }];
+        // Go's getAllRegisteredChannels registers every guild channel with
+        // read-history permission, without a channel-type filter
+        // (old/config.go:1978-1995), so the category and voice channels count too.
         assert_eq!(
             registered_channels_from_snapshot(&server_cfg, &snapshot),
-            vec!["11".to_string()]
+            vec!["10".to_string(), "11".to_string(), "12".to_string()]
         );
 
         let mut category_cfg = Config::default();
@@ -1254,6 +1407,31 @@ mod ported_regression_tests {
                 "20".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn registered_channel_source_resolution_uses_snapshot_metadata() {
+        use serenity::all::ChannelType;
+
+        let snapshot_channel = crate::discord::HistoryChannelInfo {
+            id: "11".to_string(),
+            guild_id: "1".to_string(),
+            parent_id: "10".to_string(),
+            category_id: "10".to_string(),
+            kind: ChannelType::Text,
+            can_read_message_history: true,
+        };
+        let mut cfg = Config::default();
+        cfg.categories = vec![crate::config::Source {
+            category_id: "10".to_string(),
+            ..Default::default()
+        }];
+
+        let resolved = resolve_source_for_registered_channel(&cfg, "11", Some(&snapshot_channel))
+            .expect("category source should match snapshot metadata");
+        assert_eq!(resolved.source.category_id, "10");
+        assert!(resolved.matched);
+        assert!(!resolved.blocked);
     }
 
     // BUGFIX(review-2026-12): numeric history target resolution gives guild
@@ -1439,6 +1617,57 @@ mod ported_regression_tests {
         // BUGFIX(review-2026-12): a matched source takes precedence even when
         // it has no override; the admin-channel prefix is only a no-source fallback.
         assert_eq!(command_prefix_for_message(&message, &cfg), "!");
+    }
+
+    // Regression for review-2026-12b: prefix resolution must see the same
+    // channel metadata as commandability, including a thread's category.
+    #[test]
+    fn source_channel_info_resolves_thread_category_from_parent() {
+        let channel = crate::discord::ChannelInfo {
+            id: "3000".to_string(),
+            name: "thread".to_string(),
+            topic: String::new(),
+            kind: serenity::all::ChannelType::PublicThread,
+            guild_id: "7000".to_string(),
+            parent_id: "2000".to_string(),
+        };
+        let parent = crate::discord::ChannelInfo {
+            id: "2000".to_string(),
+            name: "parent".to_string(),
+            topic: String::new(),
+            kind: serenity::all::ChannelType::Text,
+            guild_id: "7000".to_string(),
+            parent_id: "1000".to_string(),
+        };
+        let info = source_channel_info_from(Some(channel.clone()), Some(parent.clone()));
+        assert_eq!(info.guild_id.as_deref(), Some("7000"));
+        assert_eq!(info.parent_id.as_deref(), Some("2000"));
+        assert_eq!(
+            info.category_id.as_deref(),
+            Some("1000"),
+            "a thread's category is its parent's parent"
+        );
+
+        // Non-thread channels use their parent as the category directly.
+        let mut text = channel;
+        text.id = "3001".to_string();
+        text.kind = serenity::all::ChannelType::Text;
+        let info = source_channel_info_from(Some(text), Some(parent));
+        assert_eq!(info.category_id.as_deref(), Some("2000"));
+    }
+
+    #[test]
+    fn command_prefix_override_is_used_for_server_source() {
+        let mut cfg = Config::default();
+        cfg.command_prefix = "!".to_string();
+        cfg.servers = vec![crate::config::Source {
+            server_id: "7000".to_string(),
+            command_prefix: Some("$".to_string()),
+            ..Default::default()
+        }];
+        let mut message = test_message("9001", "2000", "$ping");
+        message.guild_id = Some(serenity::model::id::GuildId::new(7000));
+        assert_eq!(command_prefix_for_message(&message, &cfg), "$");
     }
 
     #[test]

@@ -546,7 +546,10 @@ mod platform {
         if EXIT_REQUESTED.swap(true, Ordering::AcqRel) {
             return;
         }
-        if let Some(handler) = EXIT_HANDLER.read().clone() {
+        // Clone out of the lock before invoking: a handler that re-enters
+        // set_desktop_exit_handler would otherwise deadlock.
+        let handler = EXIT_HANDLER.read().clone();
+        if let Some(handler) = handler {
             handler();
             return;
         }

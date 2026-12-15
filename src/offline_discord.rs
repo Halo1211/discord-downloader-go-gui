@@ -85,11 +85,21 @@ struct FakeState {
     message_requests: Vec<MessageRequest>,
 }
 
+/// Aborts the fixture's axum server when the last handle is dropped.
+struct ServerTask(tokio::task::JoinHandle<()>);
+
+impl Drop for ServerTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// Loopback Discord API and media server used by the offline tests.
 #[derive(Clone)]
 pub(crate) struct OfflineDiscord {
     pub(crate) base_url: String,
     state: Arc<Mutex<FakeState>>,
+    _server: Arc<ServerTask>,
 }
 
 impl OfflineDiscord {
@@ -155,13 +165,14 @@ impl OfflineDiscord {
             .await
             .expect("bind offline Discord fixture");
         let address = listener.local_addr().expect("offline Discord address");
-        tokio::spawn(async move {
+        let server = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
 
         Self {
             base_url: format!("http://{address}"),
             state,
+            _server: Arc::new(ServerTask(server)),
         }
     }
 
@@ -353,6 +364,7 @@ pub(crate) struct OfflineEnv {
     pub(crate) discord: OfflineDiscord,
     previous_config: Arc<Config>,
     previous_user: Option<User>,
+    previous_allow_private_hosts: bool,
 }
 
 impl OfflineEnv {
@@ -382,6 +394,7 @@ impl OfflineEnv {
         config::set(candidate);
         config::apply_configuration_paths(&config::get());
         database::open_database().expect("offline test database");
+        let previous_allow_private_hosts = crate::downloads::allow_private_test_hosts();
         crate::downloads::set_allow_private_test_hosts(true);
         crate::discord::set_discord_user_for_test(Some(crate::common::test_support::test_user(
             "300",
@@ -395,6 +408,7 @@ impl OfflineEnv {
             discord,
             previous_config,
             previous_user,
+            previous_allow_private_hosts,
         }
     }
 
@@ -405,7 +419,7 @@ impl OfflineEnv {
 
 impl Drop for OfflineEnv {
     fn drop(&mut self) {
-        crate::downloads::set_allow_private_test_hosts(false);
+        crate::downloads::set_allow_private_test_hosts(self.previous_allow_private_hosts);
         crate::discord::clear_test_session();
         crate::discord::set_discord_user_for_test(self.previous_user.clone());
         database::close_database();
@@ -438,7 +452,8 @@ pub(crate) fn message_json(
         "id": id.to_string(),
         "channel_id": channel_id.to_string(),
         "guild_id": "1",
-        "author": { "id": "300", "username": "tester", "bot": false },
+        // Keep the fixture author distinct from the logged-in bot (300).
+        "author": { "id": "301", "username": "tester", "bot": false },
         "content": content,
         "timestamp": "2024-01-01T00:00:00+00:00",
         "edited_timestamp": null,

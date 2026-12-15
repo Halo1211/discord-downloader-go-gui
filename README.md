@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/Halo1211/discord-downloader-go-gui/actions/workflows/ci.yml"><img src="https://github.com/Halo1211/discord-downloader-go-gui/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
+  <a href="https://github.com/Halo1211/discord-downloader-go-gui/releases/latest"><img src="https://img.shields.io/github/v/release/Halo1211/discord-downloader-go-gui" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/Halo1211/discord-downloader-go-gui" alt="License"></a>
 </p>
 

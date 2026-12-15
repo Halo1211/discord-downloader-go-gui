@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use once_cell::sync::Lazy;
 use serenity::http::Http;
 use serenity::model::channel::Message;
@@ -162,14 +161,17 @@ pub(crate) fn append_source_log_line(
             }
         }
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     use std::io::Write;
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)?;
+    // Go opens the log `0600` and does not create missing directories
+    // (old/handlers.go:85-113); a bad destination is reported to the caller.
+    let mut options = fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
     file.write_all(line.as_bytes())?;
     Ok(true)
 }
@@ -221,7 +223,10 @@ async fn source_channel_info(
     );
     if is_thread {
         if let Ok(parent) = crate::discord::get_channel(&channel.parent_id).await {
-            info.category_id = (!parent.parent_id.is_empty()).then_some(parent.parent_id);
+            // Go sets categoryID = parent.ParentID even when it is empty
+            // (old/config.go:1653-1658); Some("") must not fall back to the
+            // thread's parent channel id in the resolver.
+            info.category_id = Some(parent.parent_id);
         }
     }
     info
@@ -254,13 +259,20 @@ fn channel_label(channel_id: serenity::model::id::ChannelId) -> String {
 }
 
 fn message_timestamp_for_log(msg: &Message) -> String {
-    DateTime::parse_from_rfc3339(&msg.timestamp.to_string())
-        .map(|ts| {
-            ts.with_timezone(&Utc)
-                .format("%Y-%m-%d 15:04:05")
-                .to_string()
-        })
-        .unwrap_or_else(|_| Utc::now().format("%Y-%m-%d %H:%M:%S").to_string())
+    // BUGFIX: Go formats the Discord snowflake timestamp in local time with
+    // `2006-01-02 15-04-05`; use the ID conversion rather than the payload
+    // timestamp, matching history output and avoiding a literal "15".
+    crate::discord::discord_snowflake_to_timestamp(
+        &msg.id.to_string(),
+        "2006-01-02 15-04-05",
+    )
+}
+
+async fn recover_update_message(msg: Message) -> Message {
+    // BUGFIX: Discord sends sparse MESSAGE_UPDATE payloads; Go's fixMessage
+    // refetches only corrupted/empty payloads. Complete edited payloads are
+    // left untouched by fix_message.
+    crate::discord::fix_message(msg, false).await
 }
 
 fn fix_message_for_output(msg: Message) -> Message {
@@ -395,7 +407,7 @@ async fn log_message_to_file(source: &Source, msg: &Message) {
     let suffix = log_cfg.line_suffix.as_deref().unwrap_or_default();
     let prefix = crate::discord::data_keys_discord_message(prefix, msg).await;
     let suffix = crate::discord::data_keys_discord_message(suffix, msg).await;
-    let msg_content = msg.content.clone();
+    let msg_content = downloads::content_with_more_mentions_replaced(msg);
     let mut line_content = log_cfg
         .line_content
         .as_deref()
@@ -426,6 +438,11 @@ fn is_channel_source_enabled(source: &Source, history: bool, edited: bool) -> bo
 }
 fn should_ignore_bot(source: &Source, msg: &Message) -> bool {
     msg.author.bot && source.ignore_bots.unwrap_or(false)
+}
+
+fn should_ignore_own_message(msg: &Message, cfg: &Config) -> bool {
+    let own_user_id = crate::discord::discord_user_id();
+    !own_user_id.is_empty() && msg.author.id.to_string() == own_user_id && !cfg.scan_own_messages
 }
 
 /// Go `waitForRuntimeStop`: sleep for at most `duration`, returning early when
@@ -594,25 +611,15 @@ async fn process_downloads_for_message(
         .await;
         match result {
             Ok(result) => {
-                if matches!(
-                    result.status,
-                    DownloadStatus::Failed
-                        | DownloadStatus::FailedInvalidSource
-                        | DownloadStatus::FailedInvalidPath
-                        | DownloadStatus::FailedRequest
-                        | DownloadStatus::FailedResponse
-                        | DownloadStatus::FailedHttpCode
-                        | DownloadStatus::FailedForbidden
-                        | DownloadStatus::FailedNotFound
-                        | DownloadStatus::FailedRead
-                        | DownloadStatus::FailedWrite
-                        | DownloadStatus::FailedDatabase
-                        | DownloadStatus::FailedTooLarge
-                ) {
+                // Go treats every status >= downloadFailed as incomplete
+                // (old/handlers.go:467), including FailedCreatingSubfolder.
+                if result.status.is_failure() {
                     complete = false;
                 }
                 if result.status == DownloadStatus::Success {
-                    let domain = downloads::download_domain(&file.link).unwrap_or_default();
+                    // Go's getDomain returns "UNKNOWN" for unparsable URLs.
+                    let domain = downloads::download_domain(&file.link)
+                        .unwrap_or_else(|_| "UNKNOWN".to_string());
                     items.push(DownloadedItem {
                         message_id: msg.id.to_string(),
                         url: file.link.clone(),
@@ -648,7 +655,9 @@ pub async fn handle_message_result(
     let cfg = config::get();
 
     if !history && !edited {
-        // Go updates last message time here; runtime state is owned elsewhere in port.
+        // Go records the last non-history, non-edited message time
+        // (old/handlers.go:193-195); the GUI surfaces it.
+        crate::discord::set_last_message(chrono::Utc::now());
     }
 
     let is_admin_channel = cfg.admin_channels.iter().any(|ac| {
@@ -692,6 +701,21 @@ pub async fn handle_message_result(
         return (Vec::new(), true);
     };
 
+    // BUGFIX: Go checks the logged-in user's messages alongside the source
+    // rules, after admin-channel reporting. Without this gate, the bot's own
+    // messages entered the same download pipeline as other authors.
+    if should_ignore_own_message(msg, &cfg) {
+        if cfg.debug {
+            common::log_line(&common::lg(
+                "Debug",
+                "Message",
+                common::yellow,
+                "(CONFIG) Ignoring message due to config.ScanOwnMessages...",
+            ));
+        }
+        return (Vec::new(), true);
+    }
+
     if should_ignore_bot(&source, msg) {
         if cfg.debug {
             common::log_line(&common::lg(
@@ -729,9 +753,16 @@ pub async fn handle_message_result(
         }
         content.push_str(&format!(" \t<{}>", m.id));
         if !history || cfg.message_output_history {
-            let add_out = if history && cfg.message_output_history {
-                // message timestamp is available; no snowflake conversion helper in common.
-                format!(" @ {}", message_timestamp_for_log(&m))
+            let add_out = if history
+                && cfg.message_output_history
+                && m.timestamp.unix_timestamp() != 0
+            {
+                let timestamp = message_timestamp_for_log(&m);
+                if timestamp.is_empty() {
+                    String::new()
+                } else {
+                    format!(" @ {timestamp}")
+                }
             } else {
                 String::new()
             };
@@ -877,6 +908,7 @@ pub async fn on_message_update(ctx: &Context, event: &MessageUpdateEvent) {
     if !MESSAGE_EVENTS.first(&format!("update:{key}"), &msg.id.to_string()) {
         return;
     }
+    let msg = recover_update_message(msg).await;
     let _ = handle_message_result(&msg, None, true, false, Some(&ctx.http)).await;
 }
 
@@ -970,6 +1002,82 @@ mod handler_tests {
         assert!(
             deduper.first("create", "message-1"),
             "pruned create should be accepted again"
+        );
+    }
+
+    #[test]
+    fn own_messages_are_ignored_unless_scan_own_messages_is_enabled() {
+        let _guard = crate::common::test_support::lock_global_state();
+        let previous = crate::discord::current_discord_user();
+        crate::discord::set_discord_user_for_test(Some(crate::common::test_support::test_user(
+            "300",
+        )));
+        let message = crate::common::test_support::test_message("300", "2000", "own message");
+        let mut cfg = Config::default();
+
+        let ignored_by_default = should_ignore_own_message(&message, &cfg);
+        cfg.scan_own_messages = true;
+        let allowed_when_enabled = !should_ignore_own_message(&message, &cfg);
+        cfg.scan_own_messages = false;
+        crate::discord::set_discord_user_for_test(None);
+        let allowed_without_user = !should_ignore_own_message(&message, &cfg);
+        crate::discord::set_discord_user_for_test(previous);
+
+        assert!(
+            ignored_by_default,
+            "own message was not filtered with scanOwnMessages disabled"
+        );
+        assert!(
+            allowed_when_enabled,
+            "scanOwnMessages=true still filtered the bot's own message"
+        );
+        assert!(
+            allowed_without_user,
+            "message was filtered before the logged-in user ID was available"
+        );
+    }
+
+    #[tokio::test]
+    async fn own_messages_do_not_reach_source_message_logging() {
+        let _guard = crate::common::test_support::lock_global_state();
+        let previous_config = config::get();
+        let previous_user = crate::discord::current_discord_user();
+        let destination = tempfile::tempdir().expect("temporary log destination");
+        let mut cfg = Config::default();
+        cfg.message_output = false;
+        cfg.scan_own_messages = false;
+        cfg.channels = vec![Source {
+            channel_id: "2000".to_string(),
+            log_messages: Some(SourceLog {
+                destination: destination.path().to_string_lossy().into_owned(),
+                subfolders: Some(Vec::new()),
+                filename_format: Some("channel.txt".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }];
+        config::set(cfg);
+        crate::discord::set_discord_user_for_test(Some(crate::common::test_support::test_user(
+            "300",
+        )));
+
+        let message = crate::common::test_support::test_message("300", "2000", "own message");
+        let (items, complete) = handle_message_result(&message, None, false, false, None).await;
+
+        crate::discord::set_discord_user_for_test(previous_user);
+        config::set((*previous_config).clone());
+
+        assert!(
+            items.is_empty(),
+            "own message produced downloads: {items:?}"
+        );
+        assert!(
+            complete,
+            "ignoring own message marked processing incomplete"
+        );
+        assert!(
+            !destination.path().join("channel.txt").exists(),
+            "own message reached source message logging despite scanOwnMessages=false"
         );
     }
 
@@ -1242,6 +1350,74 @@ mod handler_tests {
         let rebuilt = message_from_update_event(&empty).expect("empty envelope is processed");
         assert_eq!(rebuilt.id.get(), 1);
         assert_eq!(rebuilt.channel_id.get(), 2);
+    }
+
+    #[tokio::test]
+    async fn sparse_edits_are_recovered_after_dedup_without_replacing_normal_edits() {
+        let _guard = crate::common::test_support::lock_global_state();
+        let env = crate::offline_discord::OfflineEnv::start(|_, _| {}).await;
+        env.discord.set_messages(
+            2000,
+            vec![crate::offline_discord::message_json(
+                300,
+                2000,
+                "recovered content",
+                &[],
+            )],
+        );
+        let sparse: serenity::model::event::MessageUpdateEvent =
+            serde_json::from_value(serde_json::json!({
+                "id": "300",
+                "channel_id": "2000",
+                "guild_id": "1"
+            }))
+            .expect("sparse update event deserializes");
+        let sparse = message_from_update_event(&sparse).expect("sparse update rebuilds");
+        let deduper = MessageEventDeduper::new();
+        let key = message_update_dedup_key(&sparse);
+        assert!(deduper.first(&format!("update:{key}"), &sparse.id.to_string()));
+        let recovered = recover_update_message(sparse).await;
+        assert_eq!(recovered.content, "recovered content");
+        assert_eq!(env.discord.message_requests().len(), 1);
+
+        let edited = crate::common::test_support::test_message("300", "2000", "normal edit");
+        let key = message_update_dedup_key(&edited);
+        assert!(deduper.first(&format!("update:{key}"), &edited.id.to_string()));
+        let preserved = recover_update_message(edited.clone()).await;
+        assert_eq!(preserved.content, edited.content);
+        assert_eq!(
+            env.discord.message_requests().len(),
+            1,
+            "a complete edited payload should not trigger a history refetch"
+        );
+    }
+
+    #[test]
+    fn history_message_timestamp_matches_go_layout_and_snowflake_source() {
+        use chrono::TimeZone;
+
+        let mut message = crate::common::test_support::test_message(
+            "175928847299117063",
+            "2000",
+            "history",
+        );
+        message.timestamp = serenity::model::Timestamp::from_unix_timestamp(1_600_000_000)
+            .expect("valid fixture timestamp");
+        let formatted = message_timestamp_for_log(&message);
+        let snowflake_millis =
+            ((message.id.get() as i64) >> 22) + crate::discord::DISCORD_EPOCH;
+        let expected = chrono::Utc
+            .timestamp_millis_opt(snowflake_millis)
+            .single()
+            .expect("valid snowflake timestamp")
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d %H-%M-%S")
+            .to_string();
+        assert_eq!(formatted, expected);
+        assert!(
+            !formatted.contains("15:"),
+            "Go's hour/minute layout was emitted as a literal 15"
+        );
     }
 
     // Regression: confirmed history downloads must go through the shared

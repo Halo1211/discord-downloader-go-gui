@@ -13,9 +13,9 @@
 //!   so [`configure_discord_api`] is a documented no-op.
 //! * Serenity always sends `Bot <token>`; the Go raw-user-token fallback
 //!   cannot be reproduced (and user automation is unsupported by Discord).
-//! * `ActivityData` has no `details` field, so `presenceDetails` is only
-//!   surfaced for `custom` activities (through `state`), matching Discord's
-//!   actual bot limitations.
+//! * `ActivityData` has no `details` field, so `presenceDetails` cannot be
+//!   serialized. `presenceState` is sent for regular and custom activities;
+//!   whether Discord displays it depends on activity type and client behavior.
 //! * Serenity deserializes group DMs (channel type 3) to an error, so only
 //!   one-to-one DMs are recognised. They are still treated as permissionless
 //!   destinations like in Go.
@@ -44,6 +44,7 @@ use serenity::all::{
 };
 use serenity::async_trait;
 use serenity::cache::Settings as CacheSettings;
+use serenity::http::HttpBuilder;
 
 use crate::common;
 use crate::config::{self, Config};
@@ -638,6 +639,20 @@ pub fn cached_guild_name(guild_id: &str) -> Option<String> {
         cache
             .guild(GuildId::new(id))
             .map(|guild| guild.name.clone())
+    })
+}
+
+/// Cache-only role name for synchronous template expansion (Go
+/// `session.State.Role(...).Name`).
+pub fn cached_role_name(
+    guild_id: Option<GuildId>,
+    role_id: serenity::all::RoleId,
+) -> Option<String> {
+    let guild_id = guild_id?;
+    session_cache().and_then(|cache| {
+        cache
+            .guild(guild_id)
+            .and_then(|guild| guild.roles.get(&role_id).map(|role| role.name.clone()))
     })
 }
 
@@ -1392,23 +1407,13 @@ fn activity_type(value: i64) -> ActivityType {
 }
 
 fn build_activity(kind: ActivityType, name: &str, state: &str) -> ActivityData {
-    if kind == ActivityType::Custom {
-        // Discord only shows `state` for custom activities. Serenity's
-        // ActivityData has no `details` field, so Go `presenceDetails` cannot
-        // be sent for regular bot activities (Discord hides it anyway).
-        ActivityData {
-            name: name.to_string(),
-            kind,
-            state: Some(state.to_string()),
-            url: None,
-        }
-    } else {
-        ActivityData {
-            name: name.to_string(),
-            kind,
-            state: None,
-            url: None,
-        }
+    // BUGFIX(review-2026-12): Go sends Activity.State for ordinary activities
+    // too; keep it in the serialized Gateway payload, not just custom status.
+    ActivityData {
+        name: name.to_string(),
+        kind,
+        state: Some(state.to_string()),
+        url: None,
     }
 }
 
@@ -1451,8 +1456,7 @@ pub fn update_discord_presence() {
             }
         }
         // Go sends `presenceDetails` as the activity's `details`. Serenity's
-        // `ActivityData` has no `details` field and Discord hides details for
-        // bot accounts anyway, so it is intentionally not transmitted.
+        // `ActivityData` has no `details` field, so it cannot be serialized.
         if let Some(configured) = &cfg.presence_details {
             let _resolved_details = data_keys(configured);
         }
@@ -2535,7 +2539,25 @@ async fn bot_load_discord_once() -> Result<()> {
         "Connecting to Discord via token...",
     ));
 
-    let builder = ClientBuilder::new(&raw_token, gateway_intents())
+    // BUGFIX: Go applies discordTimeout to the REST client. Serenity's
+    // HttpBuilder accepts reqwest 0.12, so provide that client explicitly
+    // rather than leaving REST requests on Serenity's unbounded default.
+    let rest_timeout = common::safe_configured_duration(
+        cfg.discord_timeout,
+        StdDuration::from_secs(1),
+    );
+    let mut rest_client_builder = reqwest12::Client::builder();
+    if !rest_timeout.is_zero() {
+        rest_client_builder = rest_client_builder.timeout(rest_timeout);
+    }
+    let http = HttpBuilder::new(&raw_token)
+        .client(
+            rest_client_builder
+                .build()
+                .map_err(|err| anyhow!("failed to configure Discord REST client: {err}"))?,
+        )
+        .build();
+    let builder = ClientBuilder::new_with_http(http, gateway_intents())
         .event_handler(DiscordGatewayHandler)
         .cache_settings(cache_settings())
         .status(online_status(&cfg.presence_status));
@@ -3026,6 +3048,15 @@ mod ported_regression_tests {
         BOT_READY.store(false, Ordering::SeqCst);
         update_discord_presence();
         BOT_READY.store(previous_ready, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn regular_activity_serializes_configured_presence_state() {
+        let activity = build_activity(ActivityType::Playing, "playing", "configured state");
+        let serialized =
+            serde_json::to_value(activity).expect("ActivityData should serialize for Gateway");
+        assert_eq!(serialized["state"], "configured state");
+        assert_eq!(serialized["name"], "playing");
     }
 
     // Regression for review #14: gateway shutdown is idempotent and safe
