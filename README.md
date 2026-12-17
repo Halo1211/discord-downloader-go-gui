@@ -39,7 +39,7 @@ The canonical project repository, releases, and issue tracker are:
 
 ## Features
 
-- Windows desktop dashboard with WebView2 and system-tray support.
+- Windows desktop dashboard with a native egui window and system-tray support.
 - Embedded Archive Relay branding with a self-contained application logo.
 - Logo colors adapt automatically to the selected dashboard theme.
 - CLI mode for servers and headless environments.
@@ -139,8 +139,8 @@ and issue reports.
 ## Development
 
 Requirements: a current stable Rust toolchain (the crate uses the 2024 edition)
-and, on Windows, the MSVC build tools plus the WebView2 runtime for the desktop
-shell. Run the standard checks from the repository root:
+and, on Windows, the MSVC build tools for the desktop shell. Run the standard
+checks from the repository root:
 
 ```powershell
 cargo check --locked --all-targets

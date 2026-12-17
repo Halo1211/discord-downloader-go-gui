@@ -7,6 +7,59 @@ release workflow publishes one Windows amd64 asset named
 `discord-downloader-<tag>-windows-amd64.exe`. Add a new section here for each
 Rust release.
 
+## v3.1.0
+
+The desktop dashboard is now a native egui application instead of a WebView2
+view of the embedded page. It talks to the same loopback HTTP API, so browser
+mode (`--gui-browser`), the token-protected endpoints, and the settings format
+are unchanged. This release also folds in the fixes from a full Rust-vs-Go
+audit of every module.
+
+### Native dashboard
+
+- Rebuilt the Windows window with egui/eframe: Dashboard, Scan activity,
+  Application console, and Configuration center, showing the same data as the
+  web page.
+- Seven dashboard themes and an English/Indonesian language switch, persisted
+  between sessions together with the settings mode and console auto-scroll.
+- System tray with runtime/download status, show/hide, and a confirmed exit;
+  closing the window offers hide-to-tray, exit, or cancel.
+- The window fits the monitor work area on small and DPI-scaled displays and
+  stays usable down to 820x560.
+- Settings editor with the curated field order, Normal/Advanced modes,
+  cross-language search, import/export, secret masking, and validation, saving
+  through the same backup-and-atomic-replace API as the web page.
+
+### Fixes
+
+- Start is rejected for every `REPLACE_WITH_...` credential placeholder, so a
+  token copied from `settings.example.json` can no longer trigger a Discord
+  login; the message is shown in the toast and the setup banner.
+- The Start button is re-enabled after a rejected start instead of staying on
+  "Starting..." forever.
+- A close request issued during shutdown is no longer lost, and UI preferences
+  are written before the process exits. If the window event loop ends
+  unexpectedly, the application shuts down cleanly instead of running headless.
+- Fixed the fully transparent tray/window fallback icon, charts that updated
+  every frame instead of per status poll, and overflow panics with extreme
+  counters.
+- The native API client rejects a non-JSON 200 response instead of treating it
+  as an empty document, which could wipe the settings model.
+- `{{fileSize}}` expands to the saved file's size, generic `dataKeys`
+  placeholders are expanded in download templates, and the "gave up" notice
+  includes the failed-attempt count.
+- Go duration formatting matches `time.Duration.String()` below one second
+  (`500ms`, `1.5µs`), Gfycat IDs strip only one `.html` suffix, and admin error
+  notices are only sent when the failure carries an error.
+
+### Docs and tests
+
+- Updated the README, architecture map, and development wiki for the native
+  window (no WebView2 runtime requirement).
+- 372 tests pass, including headless renders of every page at three window
+  sizes, click-driven settings tests, a malformed-payload robustness test, and
+  the real window lifecycle test.
+
 ## v3.0.1
 
 Bug-fix release after a full Rust-vs-Go audit of every module. Behaviour now

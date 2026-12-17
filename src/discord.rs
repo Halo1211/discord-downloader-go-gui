@@ -923,8 +923,43 @@ fn timestamp_utc(timestamp: &Timestamp) -> DateTime<Utc> {
 /// Go `Duration.String()` for `uptime()`.
 fn format_go_duration(duration: TimeDelta) -> String {
     let total_nanos = duration.num_nanoseconds().unwrap_or(0);
+    if total_nanos == 0 {
+        return "0s".to_string();
+    }
     let negative = total_nanos < 0;
     let mut value = total_nanos.unsigned_abs();
+
+    let mut output = String::new();
+    if negative {
+        output.push('-');
+    }
+
+    // Go special-cases everything below one second and prints it in
+    // ns/µs/ms (with the U+00B5 micro sign), never as "0.5s".
+    if value < 1_000_000_000 {
+        let (precision, unit) = if value < 1_000 {
+            (0, "ns")
+        } else if value < 1_000_000 {
+            (3, "µs")
+        } else {
+            (6, "ms")
+        };
+        let mut fraction = String::new();
+        let mut print = false;
+        for _ in 0..precision {
+            let digit = value % 10;
+            print = print || digit != 0;
+            if print {
+                fraction.insert(0, char::from(b'0' + digit as u8));
+            }
+            value /= 10;
+        }
+        if print {
+            fraction.insert(0, '.');
+        }
+        output.push_str(&format!("{value}{fraction}{unit}"));
+        return output;
+    }
 
     let hours = value / 3_600_000_000_000;
     value %= 3_600_000_000_000;
@@ -933,10 +968,6 @@ fn format_go_duration(duration: TimeDelta) -> String {
     let seconds = value / 1_000_000_000;
     let nanos = value % 1_000_000_000;
 
-    let mut output = String::new();
-    if negative {
-        output.push('-');
-    }
     if hours > 0 {
         output.push_str(&format!("{hours}h"));
     }
@@ -951,6 +982,34 @@ fn format_go_duration(duration: TimeDelta) -> String {
         output.push_str(&format!("{seconds}.{fraction}s"));
     }
     output
+}
+
+#[cfg(test)]
+mod go_duration_tests {
+    use super::format_go_duration;
+    use chrono::TimeDelta;
+
+    #[test]
+    fn sub_second_durations_use_go_units() {
+        assert_eq!(format_go_duration(TimeDelta::zero()), "0s");
+        assert_eq!(format_go_duration(TimeDelta::nanoseconds(500)), "500ns");
+        assert_eq!(format_go_duration(TimeDelta::microseconds(1)), "1µs");
+        assert_eq!(format_go_duration(TimeDelta::microseconds(200)), "200µs");
+        assert_eq!(format_go_duration(TimeDelta::nanoseconds(1500)), "1.5µs");
+        assert_eq!(format_go_duration(TimeDelta::milliseconds(500)), "500ms");
+        assert_eq!(format_go_duration(TimeDelta::milliseconds(-500)), "-500ms");
+    }
+
+    #[test]
+    fn seconds_and_above_match_go() {
+        assert_eq!(format_go_duration(TimeDelta::milliseconds(1500)), "1.5s");
+        assert_eq!(format_go_duration(TimeDelta::seconds(90)), "1m30s");
+        assert_eq!(format_go_duration(TimeDelta::seconds(3600)), "1h0m0s");
+        assert_eq!(
+            format_go_duration(TimeDelta::seconds(3661) + TimeDelta::milliseconds(250)),
+            "1h1m1.25s"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------

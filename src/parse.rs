@@ -1482,13 +1482,23 @@ struct GfycatItem {
     mp4_url: String,
 }
 
-/// Port of Go `getGfycatUrls`.
-pub async fn get_gfycat_urls(url: &str) -> Result<HashMap<String, String>> {
+/// Gfycat id from a URL: Go `getGfycatUrls` splits on '/', requires at
+/// least three parts, then strips at most one trailing `.html`
+/// (`strings.TrimSuffix`), unlike `trim_end_matches` which strips all.
+fn gfycat_id(url: &str) -> Option<&str> {
     let parts: Vec<&str> = url.split('/').collect();
     if parts.len() < 3 {
-        bail!("unable to parse Gfycat URL");
+        return None;
     }
-    let gfycat_id = parts[parts.len() - 1].trim_end_matches(".html");
+    let last = parts[parts.len() - 1];
+    Some(last.strip_suffix(".html").unwrap_or(last))
+}
+
+/// Port of Go `getGfycatUrls`.
+pub async fn get_gfycat_urls(url: &str) -> Result<HashMap<String, String>> {
+    let Some(gfycat_id) = gfycat_id(url) else {
+        bail!("unable to parse Gfycat URL");
+    };
     let req_url = format!("https://api.gfycat.com/v1/gfycats/{gfycat_id}");
     let gfycat: GfycatObject = get_json(&req_url).await?;
     let gfycat_url = gfycat.gfy_item.mp4_url;
@@ -2445,5 +2455,17 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn gfycat_id_strips_at_most_one_html_suffix() {
+        assert_eq!(gfycat_id("https://gfycat.com/abc.html"), Some("abc"));
+        assert_eq!(
+            gfycat_id("https://gfycat.com/abc.html.html"),
+            Some("abc.html"),
+            "Go's strings.TrimSuffix removes only one occurrence"
+        );
+        assert_eq!(gfycat_id("https://gfycat.com/abc"), Some("abc"));
+        assert_eq!(gfycat_id("abc"), None);
     }
 }

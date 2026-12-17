@@ -5,16 +5,16 @@
 .DESCRIPTION
     Runs from any cwd and uses Cargo's offline mode; no credentials, Discord
     connection, commits, or network test setup. By default skips the
-    interactive WebView2 lifecycle test; pass -IncludeWebView2 to run it.
-    Exits with the first failing cargo exit code.
+    interactive desktop-window lifecycle test; pass -IncludeDesktopWindow to
+    run it. Exits with the first failing cargo exit code.
 .EXAMPLE
     .\scripts\simulate-offline.ps1
-    .\scripts\simulate-offline.ps1 -IncludeWebView2
+    .\scripts\simulate-offline.ps1 -IncludeDesktopWindow
 #>
 [CmdletBinding()]
 param(
-    [Alias('IncludeInteractiveWebView2', 'IncludeWebView')]
-    [switch]$IncludeWebView2
+    [Alias('IncludeWebView2', 'IncludeInteractiveWebView2', 'IncludeWebView')]
+    [switch]$IncludeDesktopWindow
 )
 
 $ErrorActionPreference = 'Stop'
@@ -31,7 +31,7 @@ try {
     $exitCode = $LASTEXITCODE
 
     if ($exitCode -eq 0) {
-        if ($IncludeWebView2) {
+        if ($IncludeDesktopWindow) {
             cargo test --locked --all-targets --offline -- --test-threads=1
         } else {
             cargo test --locked --all-targets --offline -- --test-threads=1 --skip desktop_gui_window_lifecycle

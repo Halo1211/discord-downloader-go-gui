@@ -35,7 +35,7 @@ pub const PROJECT_LABEL: &str = "Discord Downloader Go GUI";
 pub const PROJECT_REPO_BASE: &str = "Halo1211/discord-downloader-go-gui";
 pub const PROJECT_REPO_URL: &str = "https://github.com/Halo1211/discord-downloader-go-gui";
 pub const PROJECT_ICON: &str = "https://cdn.discordapp.com/icons/780985109608005703/9dc25f1b91e6d92664590254e0797fad.webp?size=256";
-pub const PROJECT_VERSION: &str = "3.0.1"; // Semantic Versioning
+pub const PROJECT_VERSION: &str = "3.1.0"; // Semantic Versioning
 pub const BUILT_IN_DEFAULT_REACT: &str = "✅";
 pub const LIMIT_MSG: usize = 2000;
 
@@ -2058,11 +2058,21 @@ pub fn validate_configuration() -> Vec<String> {
     validate_configuration_of(&get())
 }
 
+/// Whether a credential still holds a shipped placeholder value. The example
+/// settings file uses `REPLACE_WITH_...` text that differs from the exact
+/// constants above, so match the prefix like the dashboard's
+/// `configuredText` does; otherwise a copied example token passes the start
+/// guard and the app tries to log in to Discord with it.
+pub fn is_placeholder_credential(value: &str) -> bool {
+    let value = value.trim();
+    value.is_empty() || value.starts_with("REPLACE_WITH_")
+}
+
 /// Credentials check used before starting the runtime (Go
 /// `validateRuntimeCredentials`).
 pub fn validate_runtime_credentials(candidate: &Config) -> anyhow::Result<()> {
     let token = candidate.credentials.token.trim();
-    if token.is_empty() || token == PLACEHOLDER_TOKEN {
+    if is_placeholder_credential(token) {
         return Err(anyhow!(
             "configure a Discord bot token in Settings before starting"
         ));
@@ -3517,5 +3527,24 @@ mod ported_regression_tests {
             !rendered.contains('<') && !rendered.contains('&'),
             "unescaped HTML: {rendered}"
         );
+    }
+
+    /// A token copied from settings.example.json is a placeholder even
+    /// though it differs from the exact PLACEHOLDER_TOKEN constant: the
+    /// dashboard already treats any REPLACE_WITH_ value as unconfigured.
+    #[test]
+    fn runtime_credentials_reject_every_placeholder_form() {
+        let mut candidate = Config::default();
+        candidate.credentials.token = "REPLACE_WITH_YOUR_DISCORD_BOT_TOKEN".to_string();
+        assert!(
+            validate_runtime_credentials(&candidate).is_err(),
+            "example-file placeholder must not pass the start guard"
+        );
+        candidate.credentials.token = PLACEHOLDER_TOKEN.to_string();
+        assert!(validate_runtime_credentials(&candidate).is_err());
+        candidate.credentials.token = "   ".to_string();
+        assert!(validate_runtime_credentials(&candidate).is_err());
+        candidate.credentials.token = "audit-real-looking-token".to_string();
+        assert!(validate_runtime_credentials(&candidate).is_ok());
     }
 }

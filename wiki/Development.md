@@ -4,8 +4,7 @@
 
 The maintained implementation is Rust and lives at the repository root. Use a
 current stable Rust toolchain; the crate uses the 2024 edition. On Windows, the
-desktop shell also needs the MSVC build tools and the WebView2 runtime. From the
-repository root run:
+desktop shell also needs the MSVC build tools. From the repository root run:
 
 ```powershell
 cargo check --locked --all-targets

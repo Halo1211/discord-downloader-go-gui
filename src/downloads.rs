@@ -187,6 +187,9 @@ pub struct DownloadOutcome {
     /// Server-suggested retry delay parsed from `Retry-After` (Go
     /// `downloadHTTPStatusError.retryAfter`); zero when absent.
     pub retry_after: Duration,
+    /// Attempts actually performed by the retry loop (0 for failures that
+    /// never reached it); used by the "gave up" notice like Go's counter.
+    pub attempts: u32,
 }
 
 impl DownloadOutcome {
@@ -197,6 +200,7 @@ impl DownloadOutcome {
             path: None,
             error: None,
             retry_after: Duration::ZERO,
+            attempts: 0,
         }
     }
 
@@ -207,6 +211,7 @@ impl DownloadOutcome {
             path: None,
             error: Some(error.to_string()),
             retry_after: Duration::ZERO,
+            attempts: 0,
         }
     }
 }
@@ -1256,6 +1261,7 @@ fn expand_download_template(
     kind: &str,
     name: &str,
     building_filename: bool,
+    file_path: Option<&std::path::Path>,
 ) -> String {
     let message = request.message.as_deref();
     let cfg = config::get();
@@ -1310,7 +1316,13 @@ fn expand_download_template(
         ("{{file}}", name.to_string()),
         ("{{filename}}", name.to_string()),
         ("{{fileType}}", kind.to_string()),
-        ("{{fileSize}}", "unknown".to_string()),
+        (
+            "{{fileSize}}",
+            file_path
+                .and_then(|path| std::fs::metadata(path).ok())
+                .map(|metadata| humanize_bytes(metadata.len()))
+                .unwrap_or_else(|| "unknown".to_string()),
+        ),
         ("{{attachmentID}}", request.attachment_id.clone()),
         (
             "{{messageID}}",
@@ -1360,7 +1372,28 @@ fn expand_download_template(
         formatted = formatted.replace(key, &value);
     }
     let _ = cfg;
-    formatted
+    // Go's dataKeysDownload always ends with dataKeys(ret), expanding the
+    // generic keys ({{count}}, {{uptime}}, {{timeNow...}}, {{numServers}},
+    // ...) after the download-specific ones.
+    crate::discord::data_keys(&formatted)
+}
+
+/// Go `humanize.Bytes` (dustin/go-humanize): 1000-based units with one
+/// decimal below 10 and none above, e.g. `1.5 MB`, `10 kB`, `5 B`.
+fn humanize_bytes(bytes: u64) -> String {
+    const SIZES: [&str; 7] = ["B", "kB", "MB", "GB", "TB", "PB", "EB"];
+    if bytes < 10 {
+        return format!("{bytes} B");
+    }
+    let exponent = (bytes as f64).log(1000.0).floor();
+    let exponent = exponent.clamp(0.0, (SIZES.len() - 1) as f64) as i32;
+    let value = ((bytes as f64) / 1000f64.powi(exponent) * 10.0 + 0.5).floor() / 10.0;
+    let suffix = SIZES[exponent as usize];
+    if value < 10.0 {
+        format!("{value:.1} {suffix}")
+    } else {
+        format!("{value:.0} {suffix}")
+    }
 }
 
 fn filename_template(name: &str, request: &DownloadRequest, kind: &str) -> String {
@@ -1377,7 +1410,7 @@ fn filename_template(name: &str, request: &DownloadRequest, kind: &str) -> Strin
     let file_type = extension(name);
     // Go saves exactly the expanded template and never appends the original
     // extension (old/discord.go:1386-1393); `{{file}}` already carries it.
-    expand_download_template(template, request, &file_type, name, true)
+    expand_download_template(template, request, &file_type, name, true, None)
 }
 
 fn reaction_filter_passes(message: &Message, filters: Option<&SourceFilters>) -> bool {
@@ -1456,7 +1489,7 @@ fn subfolder_components(source: &Source, kind: &str, request: &DownloadRequest) 
         // BUGFIX(review #10): subfolders now expand the full download key set
         // (date, server/channel names, url, IDs, ...) instead of four keys.
         let file_type = format!("{kind}s");
-        let value = expand_download_template(folder, request, &file_type, "", false);
+        let value = expand_download_template(folder, request, &file_type, "", false, None);
         common::safe_path_component(&common::clear_source_field(&value, source))
     };
 
@@ -1574,6 +1607,7 @@ fn log_link_result(source: &Source, request: &DownloadRequest, result: &Download
             &extension(&request.suggested_filename),
             &request.suggested_filename,
             false,
+            result.path.as_deref(),
         );
         message_expanded
             .replace("{{link}}", &request.input_url)
@@ -1669,23 +1703,26 @@ async fn perform_download(request: DownloadRequest) -> DownloadOutcome {
             .send_error_messages
             .unwrap_or(cfg.send_error_messages)
         {
-            let mut content = format!(
-                "Gave up trying to download\n<{}>\n\n``{}``",
-                logged.input_url,
-                outcome.status.label()
-            );
+            let mut content = format!("Gave up trying to download\n<{}>\n", logged.input_url);
+            if outcome.attempts > 0 {
+                content.push_str(&format!("after {} failed attempts...\n", outcome.attempts));
+            }
+            content.push_str(&format!("\n``{}``", outcome.status.label()));
             if let Some(error) = outcome.error.as_deref() {
                 content.push_str(&format!("\n```ERROR: {error}```"));
             }
             if let Some(message) = logged.message.as_deref() {
                 let _ = crate::discord::reply_embed(message, "Download Failure", &content).await;
             }
-            crate::discord::send_error_message(&format!(
-                "**{}**\n\n{}",
-                outcome.status.label(),
-                outcome.error.as_deref().unwrap_or("")
-            ))
-            .await;
+            // Go only reports to the admin error log when the status
+            // actually carries an error (`if status.Error != nil`).
+            if let Some(error) = outcome.error.as_deref() {
+                crate::discord::send_error_message(&format!(
+                    "**{}**\n\n{error}",
+                    outcome.status.label()
+                ))
+                .await;
+            }
         }
     }
     outcome
@@ -1829,6 +1866,7 @@ async fn perform_download_inner(mut request: DownloadRequest) -> DownloadOutcome
     let mut last = DownloadOutcome::status(DownloadStatus::Failed);
     for attempt in 0..attempts {
         last = try_download(timeout, &mut request, &config, max_size).await;
+        last.attempts = (attempt + 1) as u32;
         // BUGFIX: FailedWrite was missing from the inline retryable set,
         // so transient write failures were never retried, unlike Go.
         if !last.status.is_retryable() || attempt + 1 == attempts {
@@ -2251,6 +2289,7 @@ async fn try_download(
                         &content_kind,
                         &stored_filename,
                         false,
+                        Some(output.as_path()),
                     )
                     .replace("\\r", "\r")
                     .replace("\\n", "\n")
@@ -3303,6 +3342,46 @@ mod tests {
         assert_eq!(replaced, "@tester and @777");
     }
 
+    #[test]
+    fn file_size_template_matches_go_humanize() {
+        assert_eq!(humanize_bytes(0), "0 B");
+        assert_eq!(humanize_bytes(5), "5 B");
+        assert_eq!(humanize_bytes(500), "500 B");
+        assert_eq!(humanize_bytes(1000), "1.0 kB");
+        assert_eq!(humanize_bytes(1500), "1.5 kB");
+        assert_eq!(humanize_bytes(10_000), "10 kB");
+        assert_eq!(humanize_bytes(1_000_000), "1.0 MB");
+    }
+
+    #[test]
+    fn download_template_expands_generic_keys_and_real_file_size() {
+        let request = base_request("https://example.com/a.png");
+        // Without a saved file the stat fails, exactly like Go.
+        let no_file =
+            expand_download_template("{{fileSize}}", &request, ".png", "a.png", false, None);
+        assert_eq!(no_file, "unknown");
+
+        let mut file = tempfile::NamedTempFile::new().expect("temp file");
+        std::io::Write::write_all(&mut file, &[0u8; 1500]).expect("write temp file");
+        let with_file = expand_download_template(
+            "{{fileSize}}",
+            &request,
+            ".png",
+            "a.png",
+            false,
+            Some(file.path()),
+        );
+        assert_eq!(with_file, "1.5 kB");
+
+        // Go's dataKeysDownload ends with dataKeys, so the generic keys are
+        // expanded after the download-specific ones.
+        let generic = expand_download_template("{{count}}", &request, ".png", "a.png", false, None);
+        assert!(
+            !generic.contains("{{count}}"),
+            "generic key left literal: {generic}"
+        );
+    }
+
     // Regression for review #10: link logs expand download-status keys.
     #[test]
     fn download_status_keys_expand_in_link_logs() {
@@ -3313,6 +3392,7 @@ mod tests {
             path: Some(PathBuf::from("out").join("sub").join("file.png")),
             error: None,
             retry_after: Duration::ZERO,
+            attempts: 1,
         };
         let expanded = expand_download_status(
             "{{downloadStatus}}|{{downloadStatusLong}}|{{downloadFilename}}|{{downloadExt}}|{{downloadPath}}",

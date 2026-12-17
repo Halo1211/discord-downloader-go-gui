@@ -322,7 +322,8 @@ fn redact_configuration_secrets(candidate: &mut Config) -> HashMap<String, bool>
         let trimmed = value.trim();
         let is_placeholder = placeholders
             .iter()
-            .any(|placeholder| trimmed == *placeholder);
+            .any(|placeholder| trimmed == *placeholder)
+            || trimmed.starts_with("REPLACE_WITH_");
         configured.insert(path.to_string(), !trimmed.is_empty() && !is_placeholder);
         *value = String::new();
     };

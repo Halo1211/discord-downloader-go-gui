@@ -1,4 +1,6 @@
 #![allow(dead_code)]
+#![recursion_limit = "256"]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 //! Port of the Go `main.go`: process startup, the GUI/runtime handshake, the
 //! downloader runtime and the shutdown sequence.
 //!
@@ -28,6 +30,7 @@ mod gui;
 mod gui_config;
 mod gui_desktop;
 mod gui_logs;
+mod gui_native;
 mod handlers;
 mod history;
 #[cfg(test)]
@@ -85,7 +88,28 @@ async fn wait_for_shutdown(receiver: &mut watch::Receiver<bool>) {
     let _ = receiver.wait_for(|requested| *requested).await;
 }
 
+/// The Windows GUI subsystem means the exe has no console window of its
+/// own (no extra CMD next to the GUI). When it is launched from a
+/// terminal, attach to that terminal so CLI output still works; when it
+/// is launched from Explorer there is simply no console. In CLI-only mode
+/// (`--no-gui`) a missing console is allocated instead, so a double-clicked
+/// headless run remains visible.
+#[cfg(windows)]
+fn attach_parent_console() {
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    unsafe extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn AllocConsole() -> i32;
+    }
+    let attached = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } != 0;
+    if !attached && std::env::args().any(|arg| arg == "--no-gui") {
+        let _ = unsafe { AllocConsole() };
+    }
+}
+
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    attach_parent_console();
     // Go sets startTime in init(), before configuration loading (old/main.go:267).
     let _ = crate::common::START_TIME.set(Local::now());
 
@@ -443,7 +467,7 @@ fn spawn_shutdown_listener() {
 async fn wait_for_shutdown_signal() {
     #[cfg(unix)]
     {
-        use tokio::signal::unix::{signal, SignalKind};
+        use tokio::signal::unix::{SignalKind, signal};
         let mut sigterm = signal(SignalKind::terminate()).ok();
         let mut sigquit = signal(SignalKind::quit()).ok();
         tokio::select! {

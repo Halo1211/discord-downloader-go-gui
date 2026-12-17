@@ -85,7 +85,6 @@ pub const GUI_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 /// `v<version>`. Single source of truth: `config::PROJECT_VERSION`.
 pub const PROJECT_VERSION: &str = crate::config::PROJECT_VERSION;
 
-const PLACEHOLDER_TOKEN: &str = "REPLACE_WITH_YOUR_TOKEN_OR_DELETE_LINE";
 const GUI_HTML: &str = include_str!("../assets/index.html");
 const GUI_LOGO_SVG: &str = include_str!("../assets/logo.svg");
 const TOKEN_HEADER: &str = "X-DDG-GUI-Token";
@@ -198,6 +197,13 @@ static GUI_URL: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new(String::
 
 pub fn gui_url() -> String {
     GUI_URL.read().clone()
+}
+
+/// Current dashboard token (empty before the server starts). The native
+/// desktop GUI talks to the same loopback API as the web page, so it needs
+/// the token the page normally receives through `{{GUI_TOKEN}}`.
+pub fn gui_token() -> String {
+    GUI_TOKEN.read().clone()
 }
 
 fn generate_gui_token() -> String {
@@ -967,7 +973,7 @@ fn validate_configured_credentials() -> std::result::Result<(), String> {
     let candidate =
         crate::gui_config::read_configuration_locked().map_err(|err| err.to_string())?;
     let token = candidate.credentials.token.trim();
-    if token.is_empty() || token == PLACEHOLDER_TOKEN {
+    if crate::config::is_placeholder_credential(token) {
         return Err("configure a Discord bot token in Settings before starting".to_string());
     }
     Ok(())
@@ -1281,6 +1287,15 @@ pub async fn start_gui() -> Result<()> {
 /// token/URL are retained like the Go globals.
 pub async fn shutdown_gui() {
     crate::gui_desktop::shutdown_desktop_gui();
+    // eframe persists the native window's UI preferences in `on_exit`.
+    // The process may exit right after this function, so give the window
+    // thread a bounded moment to finish instead of losing them.
+    for _ in 0..40 {
+        if !crate::gui_desktop::desktop_window_running() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let handle = {
         let mut server = SERVER.lock().await;
         server.take()
@@ -1541,7 +1556,10 @@ mod tests {
             .expect("body reads");
         let body = String::from_utf8_lossy(&bytes);
         assert!(
-            body.contains(&format!("\"version\":\"{}\"", crate::config::PROJECT_VERSION)),
+            body.contains(&format!(
+                "\"version\":\"{}\"",
+                crate::config::PROJECT_VERSION
+            )),
             "got: {body}"
         );
         assert!(body.contains("\"queueStopped\":true"), "got: {body}");

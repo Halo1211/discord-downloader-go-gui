@@ -29,7 +29,15 @@ src/main.rs
   +-- gui.rs             optional loopback dashboard endpoint and guarded API
         +-- gui_config.rs  configuration editor/validation
         +-- gui_logs.rs    bounded in-process log capture
-        +-- gui_desktop.rs native WebView2 window and system tray
+        +-- gui_desktop.rs native desktop shell (egui window, system tray)
+        +-- gui_native/    egui dashboard app talking to the same loopback API
+              +-- api.rs         background HTTP client
+              +-- theme.rs       seven dashboard palettes and typography
+              +-- widgets.rs     cards, stats, badges, nav, tables
+              +-- status_view.rs runtime, bot, transfer and history views
+              +-- console_view.rs live application console
+              +-- settings_view.rs configuration editor
+              +-- tray.rs        system-tray icon and menu
 ```
 
 ## Main state boundaries
@@ -54,14 +62,14 @@ src/main.rs
   default. The downloader runtime waits for the dashboard's **Start** button
   before opening the database, workers, or external connections; `guiAutoStart`
   or `--gui-auto-start` restores unattended startup. On Windows the loopback
-  page is hosted inside the same process in a native WebView2 window; the
-  system browser is only a fallback. It exposes runtime status, a bounded
-  live-log console, token-protected history actions, and a complete
-  configuration editor. Settings saves are validated, backed up, and atomically
-  promoted. Credential fields are redacted on reads and blank values preserve
-  existing secrets. On Windows, closing the window hides it in the system tray
-  by default. `--no-gui` keeps a CLI-only deployment available and starts the
-  runtime immediately.
+  API is rendered by a native egui window in the same process (the web page is
+  still served for browser mode); the system browser is only a fallback. It
+  exposes runtime status, a bounded live-log console, token-protected history
+  actions, and a complete configuration editor. Settings saves are validated,
+  backed up, and atomically promoted. Credential fields are redacted on reads
+  and blank values preserve existing secrets. On Windows, closing the window
+  hides it in the system tray by default. `--no-gui` keeps a CLI-only
+  deployment available and starts the runtime immediately.
 - The GUI API accepts only loopback bind addresses, requires the
   `X-DDG-GUI-Token` header for log, config, runtime-start, and history-cancel
   actions, and applies restrictive response headers and request limits.

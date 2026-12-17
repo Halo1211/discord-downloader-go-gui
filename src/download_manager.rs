@@ -510,6 +510,11 @@ where
         return Err(HistoryDownloadError::Interrupted);
     }
     if !allow_duplicates && db_has_download(input_url, channel_id) {
+        // Go's runHistoryDownload returns the download result with a
+        // `downloadSkippedDuplicate` status here. The Rust signature is
+        // Result-based and the only caller (handlers.rs history worker)
+        // treats this error as a skip, so the observable behaviour matches;
+        // keep the mapping in sync if a second caller ever appears.
         return Err(HistoryDownloadError::Duplicate);
     }
     Ok(job().await)

@@ -1,6 +1,6 @@
 [package]
 name = "discord-downloader"
-version = "3.0.1"
+version = "3.1.0"
 edition = "2024"
 
 [dependencies]
@@ -11,11 +11,12 @@ chrono = "0.4.46"
 clap = { version = "4.6.10", features = ["derive"] }
 colored = "3.1.1"
 dirs = "7.0.0"
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "default_fonts", "clipboard", "links"] }
 futures = "0.3.34"
 hex = "0.4.3"
 humansize = "2.1.3"
 humantime = "2.4.0"
-image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico"] }
 ini = "2.0.0"
 json5 = "1.3.8"
 linkify = "0.12.0"
@@ -26,6 +27,7 @@ parking_lot = "0.13.0"
 rand = "0.10.5"
 regex = "1.13.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "stream", "gzip", "brotli", "cookies", "http2", "form", "multipart", "query"] }
+rfd = "0.18.0"
 reqwest12 = { package = "reqwest", version = "=0.12.28", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 scraper = "0.29.0"
@@ -35,7 +37,6 @@ serde_json = "1.0.157"
 serde_yaml = "0.9.34"
 serenity = { version = "0.12.5", default-features = false, features = ["client", "gateway", "rustls_backend", "model", "cache", "http"] }
 sha2 = "0.11.3"
-tao = "0.38.0"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["full"] }
@@ -45,7 +46,7 @@ tracing-subscriber = "0.3.23"
 tray-icon = "0.28.0"
 unicode-normalization = "0.1.26"
 url = "2.5.9"
-wry = "0.58.2"
+winit = { version = "0.30.13", default-features = false }
 
 [build-dependencies]
 winres = "0.1.12"
