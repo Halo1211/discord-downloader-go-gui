@@ -1550,7 +1550,7 @@ mod tests {
 
     fn sample_status() -> serde_json::Value {
         serde_json::json!({
-            "version": "3.1.0",
+            "version": crate::config::PROJECT_VERSION,
             "startupIssue": "settings saved; restart the application to apply every option",
             "uptimeSeconds": 3725,
             "runtime": {"state": "running"},

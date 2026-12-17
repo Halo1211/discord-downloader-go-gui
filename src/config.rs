@@ -35,7 +35,7 @@ pub const PROJECT_LABEL: &str = "Discord Downloader Go GUI";
 pub const PROJECT_REPO_BASE: &str = "Halo1211/discord-downloader-go-gui";
 pub const PROJECT_REPO_URL: &str = "https://github.com/Halo1211/discord-downloader-go-gui";
 pub const PROJECT_ICON: &str = "https://cdn.discordapp.com/icons/780985109608005703/9dc25f1b91e6d92664590254e0797fad.webp?size=256";
-pub const PROJECT_VERSION: &str = "3.1.0"; // Semantic Versioning
+pub const PROJECT_VERSION: &str = env!("CARGO_PKG_VERSION"); // Semantic Versioning
 pub const BUILT_IN_DEFAULT_REACT: &str = "✅";
 pub const LIMIT_MSG: usize = 2000;
 
