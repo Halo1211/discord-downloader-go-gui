@@ -22,7 +22,8 @@ jobs:
         run: cargo clippy --locked --all-targets
       - name: Check
         run: cargo check --locked --all-targets
-      # Skip desktop_gui_window_lifecycle: needs interactive WebView2, flaky locally.
+      # Skip desktop_gui_window_lifecycle: it opens a real desktop window, which
+      # a headless CI runner cannot do (the test is marked #[ignore] as well).
       - name: Test
         run: cargo test --locked --all-targets -- --test-threads=1 --skip desktop_gui_window_lifecycle
       - name: Build

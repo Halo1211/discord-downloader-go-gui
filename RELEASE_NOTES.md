@@ -7,6 +7,36 @@ release workflow publishes one Windows amd64 asset named
 `discord-downloader-<tag>-windows-amd64.exe`. Add a new section here for each
 Rust release.
 
+## v3.1.1
+
+Security and maintenance release for the Rust implementation.
+
+### Security
+
+- The Discord gateway now uses serenity's `native_tls_backend` (the platform
+  TLS stack, schannel on Windows) instead of `rustls_backend`. This removes
+  `rustls 0.22.4` and `rustls-webpki 0.102.8`, which `cargo audit` flagged with
+  seven RUSTSEC advisories (certificate-verification weaknesses and a reachable
+  panic in CRL parsing) through `serenity -> tokio-tungstenite 0.21`.
+  `cargo audit` now reports no vulnerabilities.
+
+### Fixes
+
+- The native settings editor's "Maximum file size" field is edited in MB but
+  was bounded by `i64::MAX` MB, so writing the value back could overflow `i64`
+  (a panic in a debug build, a negative size in release). The editor range is
+  now `i64::MAX / 1_048_576` MB and the conversion saturates, with a regression
+  test.
+
+### Maintenance
+
+- Removed the unused `clap`, `humantime`, `json5`, `semver`, `sha2` and
+  `tower-http` dependencies.
+- Replaced the deprecated serenity cache lookups (`Cache::member`,
+  `Cache::channel`) with `Guild::members` / `Guild::channels`.
+- Updated the architecture notes and CI comments to describe the native egui
+  window and the TLS backend.
+
 ## v3.1.0
 
 The desktop dashboard is now a native egui application instead of a WebView2

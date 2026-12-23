@@ -1925,7 +1925,7 @@ fn field_ui(
             let is_max_file_size = name == "downloadMaxFileSize";
             if let Some(integer) = number.as_i64() {
                 let mut edited = if is_max_file_size {
-                    integer / 1_048_576
+                    max_file_size_mb(integer)
                 } else {
                     integer
                 };
@@ -1936,7 +1936,7 @@ fn field_ui(
                     }
                     if ui.add(drag).changed() {
                         *number = serde_json::Number::from(if is_max_file_size {
-                            edited * 1_048_576
+                            max_file_size_bytes(edited)
                         } else {
                             edited
                         });
@@ -2081,6 +2081,21 @@ fn looks_secret(name: &str) -> bool {
     .any(|needle| lower.contains(needle))
 }
 
+/// Largest value the `downloadMaxFileSize` editor may hold in megabytes.
+/// Converting it back to bytes (`* 1_048_576`) stays within `i64`.
+const MAX_FILE_SIZE_MB: i64 = i64::MAX / 1_048_576;
+
+/// Stored bytes -> editor megabytes for `downloadMaxFileSize`.
+fn max_file_size_mb(bytes: i64) -> i64 {
+    bytes / 1_048_576
+}
+
+/// Editor megabytes -> stored bytes for `downloadMaxFileSize`.
+/// Saturating so a value beyond [`MAX_FILE_SIZE_MB`] can never overflow.
+fn max_file_size_bytes(megabytes: i64) -> i64 {
+    megabytes.saturating_mul(1_048_576)
+}
+
 fn numeric_rule(name: &str) -> Option<(i64, i64)> {
     match name {
         "downloadWorkers" | "downloadQueueSize" | "downloadRetryMax" | "historyMaxJobs" => {
@@ -2089,7 +2104,9 @@ fn numeric_rule(name: &str) -> Option<(i64, i64)> {
         "downloadTimeout" | "discordTimeout" => Some((10, i64::MAX)),
         "downloadMaxRedirects" => Some((0, i64::MAX)),
         "historyRequestCount" => Some((1, 100)),
-        "downloadMaxFileSize" => Some((1, i64::MAX)),
+        // The editor edits megabytes, so the byte-level limit must be
+        // divided down: a larger MB value would overflow when converted.
+        "downloadMaxFileSize" => Some((1, MAX_FILE_SIZE_MB)),
         _ => None,
     }
 }
@@ -2726,6 +2743,21 @@ mod tests {
         assert!(!gui_address_valid("localhost"));
         assert!(!gui_address_valid("localhost:"));
         assert!(!gui_address_valid("localhost:abc"));
+    }
+
+    // Regression: the MB editor used to be bounded by `i64::MAX`, so a large
+    // MB value overflowed `i64` when converted back to bytes (panic in debug,
+    // wraparound in release).
+    #[test]
+    fn max_file_size_editor_conversion_cannot_overflow() {
+        assert_eq!(max_file_size_mb(100 * 1_048_576), 100);
+        assert_eq!(max_file_size_bytes(100), 100 * 1_048_576);
+        let (min, max) = numeric_rule("downloadMaxFileSize").expect("rule");
+        assert_eq!(min, 1);
+        assert_eq!(max, MAX_FILE_SIZE_MB);
+        assert!(max_file_size_bytes(max) > 0);
+        assert_eq!(max_file_size_bytes(i64::MAX), i64::MAX);
+        assert_eq!(max_file_size_bytes(max), max * 1_048_576);
     }
 
     #[test]

@@ -20,8 +20,8 @@
 //!   one-to-one DMs are recognised. They are still treated as permissionless
 //!   destinations like in Go.
 //! * Emoji/sticker downloads and `dataKeysDownload`/`dataKeys_DownloadStatus`
-//!   live behind modules that are still stubs (`downloads.rs`,
-//!   `commands.rs`), so they are intentionally not ported here.
+//!   live in `downloads.rs` and `commands.rs`; this module keeps `data_keys`
+//!   and the per-message keys (`dataKeys_DiscordMessage`).
 //! * Runtime telemetry (`lastUpdated`/`lastDownload`/`lastMessage`) has no
 //!   other Rust home yet, so its setters live in this module (Go keeps them
 //!   in `main.go`).
@@ -399,11 +399,7 @@ pub fn history_channel_snapshot() -> HistoryChannelSnapshot {
         let Some(guild) = cache.guild(guild_id).map(|guild| (*guild).clone()) else {
             continue;
         };
-        let cached_member = bot_id.and_then(|user_id| {
-            cache
-                .member(guild_id, user_id)
-                .map(|member| (*member).clone())
-        });
+        let cached_member = bot_id.and_then(|user_id| guild.members.get(&user_id).cloned());
         for channel in guild.channels.values() {
             if cached_member.as_ref().is_some_and(|member| {
                 guild
@@ -580,13 +576,21 @@ fn parse_snowflake(raw: &str, kind: &str) -> Result<u64> {
     Ok(value)
 }
 
-#[allow(deprecated)]
 fn cached_guild_channel(channel_id: u64) -> Option<GuildChannel> {
-    session_cache().and_then(|cache| {
-        cache
-            .channel(ChannelId::new(channel_id))
-            .map(|channel| (*channel).clone())
-    })
+    // Serenity deprecated the direct channel lookup in favour of walking the
+    // guilds; the channel-id index it used internally required the guild to be
+    // cached anyway, so this scan returns exactly the same channel.
+    let cache = session_cache()?;
+    let channel_id = ChannelId::new(channel_id);
+    for guild_id in cache.guilds() {
+        if let Some(channel) = cache
+            .guild(guild_id)
+            .and_then(|guild| guild.channels.get(&channel_id).cloned())
+        {
+            return Some(channel);
+        }
+    }
+    None
 }
 
 async fn guild_channel(channel_id: &str) -> Result<GuildChannel> {
@@ -1575,7 +1579,7 @@ pub fn write_constants_cache() {
             }
             let category_name = channel
                 .parent_id
-                .and_then(|parent| cache.channel(parent))
+                .and_then(|parent| guild.channels.get(&parent))
                 .map(|parent| parent.name.clone())
                 .unwrap_or_default();
             let key = normalize_constant_key(&format!(
@@ -1945,11 +1949,7 @@ async fn bot_member_colour(channel_id: &str) -> Option<u32> {
     let guild: Guild =
         session_cache().and_then(|cache| cache.guild(guild_id).map(|guild| (*guild).clone()))?;
 
-    let cached_member = session_cache().and_then(|cache| {
-        cache
-            .member(guild_id, user_id)
-            .map(|member| (*member).clone())
-    });
+    let cached_member = guild.members.get(&user_id).cloned();
     let member = match cached_member {
         Some(member) => member,
         None => session_http()?.get_member(guild_id, user_id).await.ok()?,
@@ -2366,11 +2366,10 @@ async fn channel_permissions(channel_id: &str) -> Result<Permissions> {
     let cached_guild =
         session_cache().and_then(|cache| cache.guild(guild_id).map(|g| (*g).clone()));
 
-    let cached_member = session_cache().and_then(|cache| {
-        cache
-            .member(guild_id, user_id)
-            .map(|member| (*member).clone())
-    });
+    let cached_member = cached_guild
+        .as_ref()
+        .and_then(|guild| guild.members.get(&user_id))
+        .cloned();
     let member = match cached_member {
         Some(member) => member,
         None => {

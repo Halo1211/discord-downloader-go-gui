@@ -81,8 +81,9 @@ to archive and needs `VIEW_CHANNEL` and `READ_MESSAGE_HISTORY`; reactions,
 status messages, and file forwarding need their respective extra permissions.
 Enable the **Message Content Intent** in the Developer Portal. Without it,
 Discord can return empty message content, embeds, and attachments. The Rust
-client uses serenity 0.12 with the `client`, `gateway`, `rustls_backend`,
-`model`, `cache`, and `http` features.
+client uses serenity 0.12 with the `client`, `gateway`, `native_tls_backend`
+(the platform TLS stack, e.g. schannel on Windows), `model`, `cache`, and `http`
+features.
 
 Automated normal user accounts/self-bots are intentionally not a supported
 deployment target. Discord prohibits them and may terminate the account.
