@@ -13,7 +13,7 @@ jobs:
     name: Build Rust windows-amd64
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build release binary
@@ -23,7 +23,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Copy-Item "target/release/discord-downloader.exe" "dist/discord-downloader-$env:GITHUB_REF_NAME-windows-amd64.exe"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: release-rust-windows-amd64
           path: dist/*
@@ -33,7 +33,7 @@ jobs:
     needs: [build-rust]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with:
           path: dist
           pattern: release-*
