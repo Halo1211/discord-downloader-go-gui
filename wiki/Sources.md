@@ -29,12 +29,18 @@ working session cache under `cache/`.
 
 Optional integrations are independent of the Discord bot token:
 
-- Twitter/X is only attempted when its account/token fields are configured; it
-  can also use a proxy.
-- Instagram is only attempted when account credentials or TOTP are configured;
-  it can also use a proxy.
+- Twitter/X uses public guest and embed endpoints. The downloader attempts
+  resolution only when a username, password, or auth token is configured.
+- Instagram uses public JSON and embed pages. The downloader attempts
+  resolution only when a password or TOTP is configured.
 - Flickr may use an API key.
 - Reddit resolution uses the public post listing and needs no Discord credential.
+
+Set `credentials.twitterEnabled` or `credentials.instagramEnabled` to `false`
+to skip that service's posts. Both resolvers support an optional proxy.
+History scans can advance past disabled services and links excluded by
+link-content filters. Eligible posts from enabled services with missing
+credentials keep the current history page available for retry.
 
 Keep these values local. Provider authentication can expose private account
 data and may stop working when the provider changes its API or page format.

@@ -5,8 +5,7 @@
 //! `/api/runtime/start`, `/api/history/cancel`) with the same
 //! `X-DDG-GUI-Token` header. Requests run on a dedicated worker thread with
 //! its own small Tokio runtime so the egui paint thread is never blocked by
-//! network I/O, and results come back through a channel polled once per
-//! frame.
+//! network I/O. The worker requests a repaint after publishing a result.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 
@@ -50,12 +49,12 @@ pub struct ApiClient {
 impl ApiClient {
     /// Spawn the worker for the dashboard at `base_url` (for example
     /// `http://127.0.0.1:7744`) authenticating with `token`.
-    pub fn new(base_url: String, token: String) -> Self {
+    pub fn new(base_url: String, token: String, repaint: impl Fn() + Send + 'static) -> Self {
         let (request_tx, request_rx) = mpsc::channel::<Request>();
         let (event_tx, event_rx) = mpsc::channel::<Event>();
         let spawned = std::thread::Builder::new()
             .name("ddg-native-api".to_string())
-            .spawn(move || worker(base_url, token, request_rx, event_tx));
+            .spawn(move || worker(base_url, token, request_rx, event_tx, repaint));
         if let Err(err) = spawned {
             tracing::error!("Unable to start the native dashboard API thread: {err}");
         }
@@ -77,7 +76,13 @@ impl ApiClient {
     }
 }
 
-fn worker(base_url: String, token: String, requests: Receiver<Request>, events: Sender<Event>) {
+fn worker(
+    base_url: String,
+    token: String,
+    requests: Receiver<Request>,
+    events: Sender<Event>,
+    repaint: impl Fn(),
+) {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -100,6 +105,8 @@ fn worker(base_url: String, token: String, requests: Receiver<Request>, events: 
         if events.send(event).is_err() {
             break;
         }
+        // BUGFIX: with Live paused, no timer may be asking egui for a frame.
+        repaint();
     }
 }
 
@@ -239,7 +246,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[tokio::test]
-    async fn client_fetches_status_and_logs_from_loopback() {
+    async fn client_fetches_status_and_logs_from_loopback() -> anyhow::Result<()> {
         let app = Router::new()
             .route(
                 "/api/status",
@@ -260,7 +267,10 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = ApiClient::new(format!("http://{addr}"), "token".to_string());
+        let (repaint_tx, mut repaint_rx) = tokio::sync::mpsc::unbounded_channel();
+        let client = ApiClient::new(format!("http://{addr}"), "token".to_string(), move || {
+            let _ = repaint_tx.send(());
+        });
         client.send(Request::Status);
         client.send(Request::Logs { since: 0 });
 
@@ -289,6 +299,13 @@ mod tests {
         }
         assert!(got_status, "status answer missing");
         assert!(got_logs, "logs answer missing");
+        for _ in 0..2 {
+            assert_eq!(
+                tokio::time::timeout_at(deadline.into(), repaint_rx.recv()).await?,
+                Some(())
+            );
+        }
+        Ok(())
     }
 
     /// A 200 response that is not JSON must surface as an error instead of
@@ -303,7 +320,7 @@ mod tests {
             let _ = axum::serve(listener, app).await;
         });
 
-        let client = ApiClient::new(format!("http://{addr}"), "token".to_string());
+        let client = ApiClient::new(format!("http://{addr}"), "token".to_string(), || {});
         client.send(Request::Status);
 
         let deadline = Instant::now() + Duration::from_secs(10);

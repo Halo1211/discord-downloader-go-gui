@@ -431,7 +431,8 @@ impl NativeApp {
                 .send_viewport_cmd(egui::ViewportCommand::Visible(true));
             crate::gui_desktop::set_window_visible(true);
         }
-        let api = ApiClient::new(url, token);
+        let repaint_ctx = cc.egui_ctx.clone();
+        let api = ApiClient::new(url, token, move || repaint_ctx.request_repaint());
         api.send(Request::Status);
         api.send(Request::Logs { since: 0 });
         let logo = logo_texture(&cc.egui_ctx);
@@ -1680,7 +1681,7 @@ mod tests {
     }
 
     fn api() -> ApiClient {
-        ApiClient::new("http://127.0.0.1:1".to_string(), "token".to_string())
+        ApiClient::new("http://127.0.0.1:1".to_string(), "token".to_string(), || {})
     }
 
     /// Run one headless egui frame and return the number of painted shapes.

@@ -284,21 +284,6 @@ fn fix_message_for_output(msg: Message) -> Message {
     msg
 }
 
-fn download_link_content_allowed(link: &str, filters: Option<&SourceFilters>) -> bool {
-    let Some(filters) = filters else {
-        return true;
-    };
-    if let Some(phrases) = filters.blocked_link_content.as_ref() {
-        if phrases.iter().any(|p| !p.is_empty() && link.contains(p)) {
-            return false;
-        }
-    }
-    if let Some(phrases) = filters.allowed_link_content.as_ref() {
-        return phrases.iter().any(|p| !p.is_empty() && link.contains(p));
-    }
-    true
-}
-
 async fn build_log_message_path(
     base_destination: &str,
     log_cfg: &SourceLog,
@@ -498,73 +483,11 @@ async fn process_downloads_for_message(
     history: bool,
 ) -> (Vec<DownloadedItem>, bool) {
     let mut items = Vec::new();
-    let mut complete = true;
-
-    let raw_links = downloads::get_raw_links(msg);
-    if history {
-        // An unresolved social post must not be checkpointed as permanently
-        // handled (Go marks the message incomplete when the resolver is not
-        // connected).
-        for raw in &raw_links {
-            if downloads::is_social_status_link(&raw.link)
-                && !downloads::social_resolver_available(&raw.link)
-            {
-                complete = false;
-            }
-        }
-    }
-    for raw in &raw_links {
-        let is_emoji = raw.link.starts_with("https://cdn.discordapp.com/emojis/");
-        let is_sticker = raw
-            .link
-            .starts_with("https://media.discordapp.net/stickers/");
-        if (source.ignore_emojis.unwrap_or(false) && is_emoji)
-            || (source.ignore_stickers.unwrap_or(false) && is_sticker)
-        {
-            continue;
-        }
-        // mirror Go: if raw twitter/instagram needs auth in history mode mark incomplete.
-        // We don't have global auth state here; skip.
-        if !download_link_content_allowed(&raw.link, source.filters.as_ref()) {
-            if config::get().debug {
-                common::log_line(&common::lg(
-                    "Debug",
-                    "Message",
-                    common::yellow,
-                    "(FILTER) Filter decided to ignore link...",
-                ));
-            }
-            continue;
-        }
-    }
-
     // Use the source already resolved for this message (with channel/category
     // context) instead of resolving it again inside link extraction.
-    let files = downloads::links_by_message_with_source(msg, source).await;
+    let (files, resolved_all) = downloads::links_by_message_with_source(msg, source).await;
+    let mut complete = !history || resolved_all;
     for file in files {
-        if file.link.is_empty() {
-            continue;
-        }
-        let is_emoji = file.link.starts_with("https://cdn.discordapp.com/emojis/");
-        let is_sticker = file
-            .link
-            .starts_with("https://media.discordapp.net/stickers/");
-        if (source.ignore_emojis.unwrap_or(false) && is_emoji)
-            || (source.ignore_stickers.unwrap_or(false) && is_sticker)
-        {
-            continue;
-        }
-        if !download_link_content_allowed(&file.link, source.filters.as_ref()) {
-            if config::get().debug {
-                common::log_line(&common::lg(
-                    "Debug",
-                    "Message",
-                    common::yellow,
-                    "(FILTER) Filter decided to ignore link...",
-                ));
-            }
-            continue;
-        }
         if config::get().debug && (!history || config::get().message_output_history) {
             common::log_line(&common::lg(
                 "Debug",
@@ -1490,10 +1413,11 @@ mod handler_tests {
             destination: destination.path().to_string_lossy().into_owned(),
             ..Default::default()
         }];
-        config::set(cfg);
+        config::set(cfg.clone());
         for content in [
             "https://www.instagram.com/p/Abc123/",
             "https://x.com/alice/status/123456789",
+            "https://fxtwitter.com/alice/status/123456789/photo/1",
         ] {
             let message = crate::common::test_support::test_message("300", "2000", content);
             let (_, complete) = handle_message_result(&message, None, false, true, None).await;
@@ -1502,6 +1426,24 @@ mod handler_tests {
                 "history permanently skipped unresolved social post {content}"
             );
         }
+
+        cfg.credentials.instagram_auth_enabled = Some(false);
+        cfg.channels[0].filters = Some(SourceFilters {
+            blocked_link_content: Some(vec!["fxtwitter.com".to_string()]),
+            ..Default::default()
+        });
+        config::set(cfg);
+        let message = crate::common::test_support::test_message(
+            "301",
+            "2000",
+            "https://www.instagram.com/p/Abc123/ https://fxtwitter.com/alice/status/123456789/photo/1",
+        );
+        let (items, complete) = handle_message_result(&message, None, false, true, None).await;
+        assert!(items.is_empty());
+        assert!(
+            complete,
+            "disabled and blocked links must not hold the checkpoint"
+        );
         config::set((*previous).clone());
     }
 

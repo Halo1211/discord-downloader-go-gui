@@ -20,7 +20,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::{BufWriter, Seek, Write};
+use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -1440,22 +1440,18 @@ fn write_zip<W: Write + Seek>(file: &mut W, files: &[(String, PathBuf)]) -> Resu
     let mut writer = BufWriter::new(file);
     // (name, name length, CRC, size, local-header offset, DOS time, DOS date)
     let mut central: Vec<(String, u16, u32, u32, u32, u16, u16)> = Vec::new();
+    let mut buffer = [0; 64 * 1024];
 
     for (name, path) in files {
         let name_bytes = name.as_bytes();
         let name_len = zip_name_len(name_bytes.len(), path)?;
-        let metadata =
-            fs::metadata(path).with_context(|| format!("read metadata for {}", path.display()))?;
-        // Reject before reading so an oversized file is never loaded.
-        zip32_u32(metadata.len(), &format!("file size for {}", path.display()))?;
-        let data = fs::read(path).with_context(|| format!("read {}", path.display()))?;
-        // The file may have grown or shrunk since the metadata read; the
-        // bytes actually written (and CRC'd) are authoritative, so validate
-        // their length too instead of trusting the earlier size.
-        let data_len = u64::try_from(data.len())
-            .with_context(|| format!("read length for {}", path.display()))?;
-        let size = zip32_u32(data_len, &format!("file size for {}", path.display()))?;
-        let crc = crc32(&data);
+        let mut source =
+            fs::File::open(path).with_context(|| format!("open {}", path.display()))?;
+        let metadata = source
+            .metadata()
+            .with_context(|| format!("read metadata for {}", path.display()))?;
+        let size_field = format!("file size for {}", path.display());
+        zip32_u32(metadata.len(), &size_field)?;
         let (dos_time, dos_date) = dos_timestamp(metadata.modified().ok());
         let offset = writer.stream_position().context("measure backup offset")?;
         let offset = zip32_u32(
@@ -1469,13 +1465,36 @@ fn write_zip<W: Write + Seek>(file: &mut W, files: &[(String, PathBuf)]) -> Resu
         write_u16(&mut writer, 0)?;
         write_u16(&mut writer, dos_time)?;
         write_u16(&mut writer, dos_date)?;
-        write_u32(&mut writer, crc)?;
-        write_u32(&mut writer, size)?;
-        write_u32(&mut writer, size)?;
+        let header_fields = writer.stream_position().context("measure ZIP CRC offset")?;
+        write_u32(&mut writer, 0)?;
+        write_u32(&mut writer, 0)?;
+        write_u32(&mut writer, 0)?;
         write_u16(&mut writer, name_len)?;
         write_u16(&mut writer, 0)?;
         writer.write_all(name_bytes)?;
-        writer.write_all(&data)?;
+        // BUGFIX: reading the whole entry at once could exhaust RAM on a
+        // large database. Patch the local header from the bytes written.
+        let mut size = 0u32;
+        let mut crc = u32::MAX;
+        loop {
+            let length = source
+                .read(&mut buffer)
+                .with_context(|| format!("read {}", path.display()))?;
+            if length == 0 {
+                break;
+            }
+            size = zip32_u32(u64::from(size) + length as u64, &size_field)?;
+            let chunk = &buffer[..length];
+            crc = update_crc32(crc, chunk);
+            writer.write_all(chunk)?;
+        }
+        let crc = !crc;
+        let end = writer.stream_position().context("measure ZIP entry end")?;
+        writer.seek(SeekFrom::Start(header_fields))?;
+        write_u32(&mut writer, crc)?;
+        write_u32(&mut writer, size)?;
+        write_u32(&mut writer, size)?;
+        writer.seek(SeekFrom::Start(end))?;
 
         central.push((
             name.clone(),
@@ -1556,8 +1575,7 @@ fn dos_timestamp(modified: Option<SystemTime>) -> (u16, u16) {
     (time, date)
 }
 
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc: u32 = 0xffff_ffff;
+fn update_crc32(mut crc: u32, data: &[u8]) -> u32 {
     for &byte in data {
         crc ^= u32::from(byte);
         for _ in 0..8 {
@@ -1565,7 +1583,7 @@ fn crc32(data: &[u8]) -> u32 {
             crc = (crc >> 1) ^ (0xedb8_8320 & mask);
         }
     }
-    !crc
+    crc
 }
 
 //#endregion
@@ -1968,7 +1986,31 @@ mod tests {
 
     #[test]
     fn crc32_matches_reference_vector() {
-        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
+        let crc = update_crc32(u32::MAX, b"1234");
+        assert_eq!(!update_crc32(crc, b"56789"), 0xcbf4_3926);
+    }
+
+    #[test]
+    fn zip_streaming_records_crc_and_size_across_chunks() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("database");
+        let data = vec![b'a'; 70_000];
+        fs::write(&path, &data)?;
+        let mut archive = std::io::Cursor::new(Vec::new());
+        write_zip(&mut archive, &[("db".to_string(), path)])?;
+        let bytes = archive.into_inner();
+        let crc = 0x1229_e204u32.to_le_bytes();
+        let size = 70_000u32.to_le_bytes();
+        assert_eq!(&bytes[14..18], &crc);
+        assert_eq!(&bytes[18..22], &size);
+        assert_eq!(&bytes[22..26], &size);
+        assert_eq!(&bytes[32..32 + data.len()], &data);
+        let central = &bytes[32 + data.len()..];
+        assert_eq!(&central[..4], b"PK\x01\x02");
+        assert_eq!(&central[16..20], &crc);
+        assert_eq!(&central[20..24], &size);
+        assert_eq!(&central[24..28], &size);
+        Ok(())
     }
 
     /// Discarding seekable writer whose logical position can start near the

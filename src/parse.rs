@@ -456,16 +456,6 @@ fn push_unique(urls: &mut Vec<String>, url: &str) {
 // Regexes (from regex.go, compiled once)
 // ---------------------------------------------------------------------
 
-fn twitter_status_re() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"^http(s?):\/\/(www\.)?(?:twitter\.com|x\.com)\/([A-Za-z0-9-_\.]+\/status\/|statuses\/|i\/web\/status\/)([0-9]+)\/?(?:\?[^#]*)?(?:#.*)?$",
-        )
-        .expect("static Twitter status regex must compile")
-    })
-}
-
 fn streamable_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -1030,18 +1020,13 @@ async fn fetch_twitter_media_urls(
 /// instead (see module docs), with the same 3-attempt / 1s retry
 /// behaviour and debug logging.
 pub async fn get_twitter_status_urls(input_url: &str) -> Result<HashMap<String, String>> {
-    let mut normalized = input_url.to_string();
-    if let Some(idx) = normalized.find("/photo/") {
-        normalized.truncate(idx);
-    }
-    if let Some(idx) = normalized.find("/video/") {
-        normalized.truncate(idx);
-    }
-
-    let caps = twitter_status_re()
-        .captures(&normalized)
-        .ok_or_else(|| anyhow!("unable to parse Twitter status URL"))?;
-    let tweet_id = caps.get(4).map(|m| m.as_str()).unwrap_or("");
+    // BUGFIX: match the same aliases and media suffixes as link classification.
+    let tweet_id = crate::common::regexes()
+        .twitter_status
+        .captures(input_url)
+        .and_then(|captures| captures.name("id"))
+        .ok_or_else(|| anyhow!("unable to parse Twitter status URL"))?
+        .as_str();
     // Go validates the ID with strconv.ParseInt and returns its error.
     tweet_id.parse::<i64>()?;
 

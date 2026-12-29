@@ -2429,59 +2429,41 @@ async fn maybe_react(request: &DownloadRequest) {
     }
 }
 
-/// True for links that need the Twitter/Instagram resolvers.
-pub fn is_social_status_link(link: &str) -> bool {
-    let regexes = common::regexes();
-    regexes.instagram.is_match(link)
-        || regexes.instagram_reel.is_match(link)
-        || regexes.instagram_tv.is_match(link)
-        || regexes.twitter_status.is_match(link)
+enum SocialResolver {
+    Enabled,
+    Unavailable,
+    Disabled,
 }
 
-/// Whether the configured credentials can resolve this social link (Go's
-/// `twitterConnected`/`instagramConnected` runtime flags).
-pub fn social_resolver_available(link: &str) -> bool {
-    let cfg = config::get();
+fn social_resolver(link: &str, credentials: &config::Credentials) -> Option<SocialResolver> {
     let regexes = common::regexes();
-    if regexes.instagram.is_match(link)
+    let (enabled, configured) = if regexes.instagram.is_match(link)
         || regexes.instagram_reel.is_match(link)
         || regexes.instagram_tv.is_match(link)
     {
-        return !cfg.credentials.instagram_password.is_empty()
-            || cfg.credentials.instagram_totp.is_some();
-    }
-    if regexes.twitter_status.is_match(link) {
-        return !cfg.credentials.twitter_auth_token.is_empty()
-            || !cfg.credentials.twitter_password.is_empty()
-            || !cfg.credentials.twitter_username.is_empty();
-    }
-    true
+        (
+            credentials.instagram_auth_enabled,
+            !credentials.instagram_password.is_empty() || credentials.instagram_totp.is_some(),
+        )
+    } else if regexes.twitter_status.is_match(link) {
+        (
+            credentials.twitter_auth_enabled,
+            !credentials.twitter_auth_token.is_empty()
+                || !credentials.twitter_password.is_empty()
+                || !credentials.twitter_username.is_empty(),
+        )
+    } else {
+        return None;
+    };
+    Some(match (enabled, configured) {
+        (Some(false), _) => SocialResolver::Disabled,
+        (_, false) => SocialResolver::Unavailable,
+        (_, true) => SocialResolver::Enabled,
+    })
 }
 
-async fn resolve_url(url: &str, message: &Message) -> HashMap<String, String> {
+async fn resolve_url(url: &str) -> HashMap<String, String> {
     let regexes = common::regexes();
-    // Without credentials the social resolvers cannot work; do not send a
-    // doomed request (history marks the message incomplete instead).
-    if is_social_status_link(url) && !social_resolver_available(url) {
-        return HashMap::new();
-    }
-    let mut normalized_url = url.to_string();
-    if let Ok(mut parsed) = Url::parse(url) {
-        let host = parsed.host_str().unwrap_or_default().to_ascii_lowercase();
-        if matches!(
-            host.as_str(),
-            "mobile.twitter.com"
-                | "fxtwitter.com"
-                | "c.vxtwitter.com"
-                | "vxtwitter.com"
-                | "x.com"
-                | "www.x.com"
-        ) && parsed.set_host(Some("twitter.com")).is_ok()
-        {
-            normalized_url = parsed.to_string();
-        }
-    }
-    let url = normalized_url.as_str();
     if regexes.twitter.is_match(url) {
         return match crate::parse::get_twitter_urls(url) {
             Ok(links) if !links.is_empty() => links,
@@ -2549,9 +2531,6 @@ async fn resolve_url(url: &str, message: &Message) -> HashMap<String, String> {
     if regexes.reddit_post.is_match(url) {
         return resolver_or_original(url, crate::parse::get_reddit_post_urls(url).await);
     }
-    // Parse resolvers that need message-specific pruning are already isolated
-    // from the Discord type; the argument remains explicit to match the Go seam.
-    let _ = message;
     HashMap::from([(url.to_string(), String::new())])
 }
 
@@ -2573,24 +2552,62 @@ fn resolver_or_original(
 /// attachment filenames and IDs over resolver-suggested names.
 pub async fn get_links_by_message(message: &Message) -> Vec<FileItem> {
     let source = source_for_message(message, &config::get());
-    links_by_message_with_source(message, &source).await
+    links_by_message_with_source(message, &source).await.0
+}
+
+fn source_allows_link(link: &str, source: &Source, debug: bool) -> bool {
+    if source.ignore_emojis.unwrap_or(false)
+        && link.starts_with("https://cdn.discordapp.com/emojis/")
+        || source.ignore_stickers.unwrap_or(false)
+            && link.starts_with("https://media.discordapp.net/stickers/")
+    {
+        return false;
+    }
+    let allowed = filter_link_content(link, source.filters.as_ref());
+    if !allowed && debug {
+        common::log_line(&common::lg(
+            "Debug",
+            "Message",
+            common::yellow,
+            "(FILTER) Filter decided to ignore link...",
+        ));
+    }
+    allowed
 }
 
 /// Like [`get_links_by_message`], but resolves links with an already resolved
 /// source instead of recomputing it from the global configuration (the
-/// caller may have resolved it with channel/category context).
+/// caller may have resolved it with channel/category context). Also reports
+/// whether any eligible link needs a resolver with missing credentials.
 pub(crate) async fn links_by_message_with_source(
     message: &Message,
     source: &Source,
-) -> Vec<FileItem> {
+) -> (Vec<FileItem>, bool) {
+    let cfg = config::get();
+    let channel_id = message.channel_id.to_string();
+    let allow_duplicates = source
+        .save_possible_duplicates
+        .unwrap_or(cfg.save_possible_duplicates);
     let mut resolved = Vec::new();
+    let mut complete = true;
     for raw in get_raw_links(message) {
-        if !filter_link_content(&raw.link, source.filters.as_ref()) {
+        if !source_allows_link(&raw.link, source, cfg.debug) {
             continue;
         }
-        for (link, suggested) in resolve_url(&raw.link, message).await {
-            if database::db_has_download(&link, &message.channel_id.to_string())
-                && !source.save_possible_duplicates.unwrap_or(false)
+        // BUGFIX: filtered or disabled integrations must not hold history
+        // checkpoints. An eligible link can still be retried after setup.
+        match social_resolver(&raw.link, &cfg.credentials) {
+            Some(SocialResolver::Disabled) => continue,
+            Some(SocialResolver::Unavailable) => {
+                complete = false;
+                continue;
+            }
+            _ => {}
+        }
+        for (link, suggested) in resolve_url(&raw.link).await {
+            if link.is_empty()
+                || !source_allows_link(&link, source, cfg.debug)
+                || (!allow_duplicates && database::db_has_download(&link, &channel_id))
             {
                 continue;
             }
@@ -2607,9 +2624,9 @@ pub(crate) async fn links_by_message_with_source(
         }
     }
     let mut seen = HashSet::new();
-    resolved.retain(|item| !item.link.is_empty() && seen.insert(item.link.clone()));
+    resolved.retain(|item| seen.insert(item.link.clone()));
     resolved.sort_by(|left, right| left.link.cmp(&right.link));
-    resolved
+    (resolved, complete)
 }
 
 /// Resolves a message's links and submits them to the shared bounded
@@ -2645,7 +2662,7 @@ pub async fn enqueue_message_downloads(
     }
     let source = resolved.source;
     let destination = resolve_destination(&source);
-    let links = links_by_message_with_source(&message, &source).await;
+    let (links, _) = links_by_message_with_source(&message, &source).await;
     let mut queued = 0;
     for item in links {
         let request = DownloadRequest {
@@ -2872,7 +2889,8 @@ mod tests {
             }),
             ..Source::default()
         };
-        let links = links_by_message_with_source(&message, &source).await;
+        let (links, complete) = links_by_message_with_source(&message, &source).await;
+        assert!(complete);
         assert!(
             links.iter().any(|item| item.link.contains("keep")),
             "allowed link was dropped: {links:?}"
@@ -4616,8 +4634,7 @@ mod ported_regression_tests {
     #[tokio::test]
     async fn url_rewriting_does_not_alter_other_hosts_or_queries() {
         let input = "https://example.com/x.com/file.png?return=//x.com&alias=fxtwitter.com";
-        let message = crate::common::test_support::test_message("300", "2000", "");
-        let links = resolve_url(input, &message).await;
+        let links = resolve_url(input).await;
         assert!(
             links.contains_key(input),
             "unrelated URL was rewritten: {links:?}"

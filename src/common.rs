@@ -70,7 +70,7 @@ pub(crate) mod test_support {
 // ---------------------------------------------------------------------
 
 pub const REGEXP_URL_TWITTER: &str = r"^https?:\/\/pbs(-[0-9]+)?\.twimg\.com\/media\/[A-Za-z0-9_-]+(?:\.(jpg|jpeg|png|gif|webp|mp4))?(?::[a-z]+)?(?:\?[^#]*)?(?:#.*)?$";
-pub const REGEXP_URL_TWITTER_STATUS: &str = r"^http(s?):\/\/(www\.)?(?:twitter\.com|x\.com)\/([A-Za-z0-9-_\.]+\/status\/|statuses\/|i\/web\/status\/)([0-9]+)\/?(?:\?[^#]*)?(?:#.*)?$";
+pub const REGEXP_URL_TWITTER_STATUS: &str = r"^https?://(?:www\.)?(?:twitter\.com|mobile\.twitter\.com|x\.com|fxtwitter\.com|(?:c\.)?vxtwitter\.com)/(?:[A-Za-z0-9_.-]+/status/|statuses/|i/web/status/)(?P<id>[0-9]+)(?:/(?:photo|video)/[0-9]+)?/?(?:\?[^#]*)?(?:#.*)?$";
 pub const REGEXP_URL_INSTAGRAM: &str =
     r"^https?:\/\/(www\.)?instagram\.com\/p\/[^/?#]+\/?(?:\?[^#]*)?(?:#.*)?$";
 pub const REGEXP_URL_INSTAGRAM_REEL: &str =

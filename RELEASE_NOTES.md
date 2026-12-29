@@ -7,6 +7,17 @@ release workflow publishes one Windows amd64 asset named
 `discord-downloader-<tag>-windows-amd64.exe`. Add a new section here for each
 Rust release.
 
+## v3.1.2
+
+- History scans can advance past links excluded by link-content filters and
+  posts from disabled integrations. Eligible posts that need missing
+  credentials still leave the current page available for retry.
+- Twitter/X resolution recognizes FXTwitter and VXTwitter links, including
+  posts with `/photo/1` and `/video/1` suffixes.
+- Database ZIP backups stream file contents in 64 KiB chunks to limit memory
+  usage with large databases.
+- The native dashboard refreshes after API responses while Live is paused.
+
 ## v3.1.1
 
 Security and maintenance release for the Rust implementation.

@@ -835,7 +835,7 @@ dependencies = [
 
 [[package]]
 name = "discord-downloader"
-version = "3.1.1"
+version = "3.1.2"
 dependencies = [
  "anyhow",
  "axum",

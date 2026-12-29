@@ -98,6 +98,8 @@ unfiltered scans also store the newest fully covered message ID, allowing later
 scans to stop without traversing older messages again. Cache files, database
 backups, and downloaded files are written through temporary files and atomically
 renamed after completion, preventing truncated artifacts after a crash.
+ZIP database backups stream entries in fixed-size chunks so memory use does
+not grow with the size of the largest database file.
 
 ## Archived Go implementation
 
