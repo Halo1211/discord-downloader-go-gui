@@ -1,4 +1,12 @@
 #![allow(dead_code)]
+// Tests intentionally hold a serialisation lock across awaits and build
+// fixtures as `T::default()` followed by field assignments; both patterns
+// are test-only, so the corresponding lints are allowed under cfg(test).
+// Production code is still linted (and gated in CI) without these allows.
+#![cfg_attr(
+    test,
+    allow(clippy::await_holding_lock, clippy::field_reassign_with_default)
+)]
 #![recursion_limit = "256"]
 #![cfg_attr(windows, windows_subsystem = "windows")]
 //! Port of the Go `main.go`: process startup, the GUI/runtime handshake, the
@@ -14,7 +22,8 @@
 //!   compiled and Discord is connected through [`crate::discord`],
 //! * Ctrl+C (or an exit request from the desktop window) drives the same
 //!   graceful shutdown as the Go signal loop.
-//! // BUGFIX(review #13): the runtime startup sequence now initializes uptime
+//!
+//! BUGFIX(review #13): the runtime startup sequence now initializes uptime
 //! at process start (via `common::START_TIME`) rather than on first/api/status
 //! call, matching Go's signal loop initialization pattern.
 
@@ -258,8 +267,8 @@ async fn run(config_error: Option<String>) -> Result<()> {
     install_gui_bindings();
     gui_desktop::set_desktop_exit_handler(request_shutdown);
 
-    if gui::should_start_gui() {
-        if let Err(err) = gui::start_gui().await {
+    if gui::should_start_gui()
+        && let Err(err) = gui::start_gui().await {
             common::log_line(&common::lg(
                 "GUI",
                 "Startup",
@@ -267,7 +276,6 @@ async fn run(config_error: Option<String>) -> Result<()> {
                 format!("Unable to start GUI: {err:#}"),
             ));
         }
-    }
     if config_error.is_some() && gui::gui_server_running().await {
         common::log_line(&common::lg(
             "GUI",
@@ -1016,8 +1024,8 @@ async fn run_shutdown(
     // `cancel_active_history_jobs_at_shutdown`); never a stale snapshot `set`.
     cancel_active_history_jobs_at_shutdown();
 
-    if let Some(mut manager) = history_manager {
-        if tokio::time::timeout(Duration::from_secs(120), &mut manager)
+    if let Some(mut manager) = history_manager
+        && tokio::time::timeout(Duration::from_secs(120), &mut manager)
             .await
             .is_err()
         {
@@ -1029,7 +1037,6 @@ async fn run_shutdown(
             ));
             manager.abort();
         }
-    }
 
     if let Some(manager) = download_manager::current_download_manager() {
         manager.stop_and_wait().await;
@@ -1311,7 +1318,7 @@ mod tests {
         ));
         let finished = history_job_counts(&[job_pair(HistoryStatus::CompletedNoMoreMessages)]);
         assert!(
-            !should_auto_history_exit(true, false, finished.clone()),
+            !should_auto_history_exit(true, false, finished),
             "auto exit fired before auto-history was initiated"
         );
         assert!(

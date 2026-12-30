@@ -7,6 +7,22 @@ release workflow publishes one Windows amd64 asset named
 `discord-downloader-<tag>-windows-amd64.exe`. Add a new section here for each
 Rust release.
 
+## v3.1.3
+
+Maintenance release for the Rust implementation; no behaviour changes.
+
+- All `cargo clippy` warnings are fixed (collapsible `if`s, redundant
+  conversions and borrows, and similar cleanups). The two lints that only
+  fire on test code — holding a serialisation lock across an await and
+  building fixtures via `Default` + field assignment — are allowed under
+  `cfg(test)` with a comment in `src/main.rs`; production code is linted
+  without those allows.
+- CI now runs clippy without `continue-on-error`, so a future clippy
+  warning fails the build instead of passing silently.
+- The release workflow uses `actions/upload-artifact@v7` and
+  `actions/download-artifact@v8`, dropping the Node.js 20 deprecation
+  warning from the release runs.
+
 ## v3.1.2
 
 - History scans can advance past links excluded by link-content filters and

@@ -2290,15 +2290,14 @@ fn text_field(ui: &mut egui::Ui, label: &str, map: &mut serde_json::Map<String, 
         .add(egui::TextEdit::singleline(&mut text).desired_width(ui.available_width().min(300.0)));
     if response.changed() {
         map.insert(key.to_string(), Value::String(text));
-    } else if let Some(other) = map.get(key) {
-        if !other.is_string() && !other.is_null() {
+    } else if let Some(other) = map.get(key)
+        && !other.is_string() && !other.is_null() {
             ui.label(
                 egui::RichText::new(format!("({other})"))
                     .small()
                     .color(p.amber),
             );
         }
-    }
 }
 
 fn bool_field(ui: &mut egui::Ui, label: &str, map: &mut serde_json::Map<String, Value>, key: &str) {
@@ -2350,11 +2349,9 @@ fn source_builder(ui: &mut egui::Ui, ctx: &mut RenderCtx<'_>, model: &mut Value)
                 if ui
                     .button(ctx.lang.pick("+ Add server", "+ Tambah server"))
                     .clicked()
-                {
-                    if let Some(items) = servers.as_array_mut() {
+                    && let Some(items) = servers.as_array_mut() {
                         items.push(source_default("servers"));
                     }
-                }
             });
             widgets::hint(
                 ui,
@@ -2620,11 +2617,10 @@ fn source_builder(ui: &mut egui::Ui, ctx: &mut RenderCtx<'_>, model: &mut Value)
                                 });
                             });
                         }
-                        if let Some(channel_index) = remove_channel {
-                            if let Some(items) = channels.as_array_mut() {
+                        if let Some(channel_index) = remove_channel
+                            && let Some(items) = channels.as_array_mut() {
                                 items.remove(channel_index);
                             }
-                        }
                     });
             }
             if let Some(index) = remove_server {
@@ -2636,14 +2632,13 @@ fn source_builder(ui: &mut egui::Ui, ctx: &mut RenderCtx<'_>, model: &mut Value)
                 if let Some(items) = servers.as_array_mut() {
                     items.remove(index);
                 }
-                if !server_id.is_empty() {
-                    if let Some(items) = channels.as_array_mut() {
+                if !server_id.is_empty()
+                    && let Some(items) = channels.as_array_mut() {
                         items.retain(|item| {
                             item.get("server").and_then(Value::as_str)
                                 != Some(server_id.as_str())
                         });
                     }
-                }
             }
 
             ui.add_space(6.0);
@@ -2692,11 +2687,10 @@ fn source_builder(ui: &mut egui::Ui, ctx: &mut RenderCtx<'_>, model: &mut Value)
                         });
                     });
                 }
-                if let Some(index) = remove {
-                    if let Some(items) = channels.as_array_mut() {
+                if let Some(index) = remove
+                    && let Some(items) = channels.as_array_mut() {
                         items.remove(index);
                     }
-                }
             });
         });
 

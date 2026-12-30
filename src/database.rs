@@ -536,8 +536,8 @@ pub async fn reset_download_database() -> Result<()> {
     }
     if previous_manager.is_some() {
         let config = crate::config::get();
-        let workers = config.download_workers.max(1) as i64;
-        let queue_size = config.download_queue_size as i64;
+        let workers = config.download_workers.max(1);
+        let queue_size = config.download_queue_size;
         if let Err(err) = download_manager::start_download_manager(
             workers.max(1) as usize,
             queue_size.max(workers) as usize,
@@ -922,7 +922,7 @@ fn for_each_tiedot_document(bytes: &[u8], mut visit: impl FnMut(&[u8])) {
             position += 1;
             continue;
         };
-        if room < 0 || room > TIEDOT_DOC_MAX_ROOM {
+        if !(0..=TIEDOT_DOC_MAX_ROOM).contains(&room) {
             position += 1;
             continue;
         }
@@ -1248,11 +1248,10 @@ pub fn with_duplo_catalog<R>(apply: impl FnOnce(&mut Option<DuploCatalog>) -> R)
 pub fn clear_duplo_catalog() {
     *DUPLO_CATALOG.lock() = Some(DuploCatalog::new());
     let path = duplo_catalog_path();
-    if let Err(err) = fs::remove_file(&path) {
-        if err.kind() != std::io::ErrorKind::NotFound {
+    if let Err(err) = fs::remove_file(&path)
+        && err.kind() != std::io::ErrorKind::NotFound {
             error!("Unable to remove stale catalog: {err}");
         }
-    }
 }
 
 /// Largest ID currently stored in the catalog (`highestDuploDownloadID`).
@@ -2042,7 +2041,7 @@ mod tests {
             let next = match pos {
                 std::io::SeekFrom::Start(offset) => i128::from(offset),
                 std::io::SeekFrom::Current(delta) => {
-                    i128::try_from(self.position).unwrap_or(i128::MAX) + i128::from(delta)
+                    i128::from(self.position) + i128::from(delta)
                 }
                 std::io::SeekFrom::End(delta) => {
                     i128::try_from(self.captured.len()).unwrap_or(i128::MAX) + i128::from(delta)

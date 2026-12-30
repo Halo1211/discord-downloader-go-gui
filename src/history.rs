@@ -29,7 +29,9 @@ use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(i32)]
+#[derive(Default)]
 pub enum HistoryStatus {
+    #[default]
     Waiting = 0,
     Running = 1,
     AbortRequested = 2,
@@ -42,11 +44,6 @@ pub enum HistoryStatus {
     CompletedToSinceFilter = 9,
 }
 
-impl Default for HistoryStatus {
-    fn default() -> Self {
-        HistoryStatus::Waiting
-    }
-}
 
 pub fn history_status_label(status: HistoryStatus) -> &'static str {
     match status {
@@ -122,13 +119,12 @@ where
                 "Discord archived-thread page is missing its pagination timestamp"
             ));
         };
-        if let Some(previous) = before {
-            if next >= previous {
+        if let Some(previous) = before
+            && next >= previous {
                 return Err(anyhow::anyhow!(
                     "Discord archived-thread pagination cursor did not advance"
                 ));
             }
-        }
         before = Some(next);
     }
 }
@@ -380,8 +376,8 @@ impl HistoryJobStore {
             );
         }
         for key in &guard.order {
-            if let Some(job) = guard.jobs.get(key) {
-                if matches!(
+            if let Some(job) = guard.jobs.get(key)
+                && matches!(
                     job.status,
                     HistoryStatus::Waiting | HistoryStatus::Running | HistoryStatus::AbortRequested
                 ) {
@@ -390,7 +386,6 @@ impl HistoryJobStore {
                         job.status
                     ));
                 }
-            }
         }
         guard.database_reset_in_progress = true;
         drop(guard);
@@ -637,8 +632,8 @@ pub fn history_abort_requested(channel_id: &str) -> bool {
     if runtime_is_stopping() {
         return true;
     }
-    if let Some(store) = get_history_jobs_store() {
-        if let Some(job) = store.get(channel_id) {
+    if let Some(store) = get_history_jobs_store()
+        && let Some(job) = store.get(channel_id) {
             // BUGFIX: abort must remain visible to a worker until it exits.
             // A terminal `set_status` (e.g. a channel-lookup error) converts
             // `AbortRequested -> AbortCompleted` while the worker is still
@@ -653,7 +648,6 @@ pub fn history_abort_requested(channel_id: &str) -> bool {
                 HistoryStatus::AbortRequested | HistoryStatus::AbortCompleted
             );
         }
-    }
     false
 }
 
@@ -801,12 +795,7 @@ pub fn history_range_to_snowflake(value: &str) -> String {
                 use chrono::TimeZone;
                 chrono::Local.from_local_datetime(&naive).earliest()
             })
-    } else if let Some(duration) = crate::commands::parse_go_duration(value) {
-        // Go's time.ParseDuration grammar (humantime accepts more forms).
-        Some(chrono::Local::now() - duration)
-    } else {
-        None
-    };
+    } else { crate::commands::parse_go_duration(value).map(|duration| chrono::Local::now() - duration) };
     let Some(datetime) = datetime else {
         return String::new();
     };
@@ -816,7 +805,7 @@ pub fn history_range_to_snowflake(value: &str) -> String {
         .saturating_sub(DISCORD_EPOCH_MS);
     // Go's discordTimestampToSnowflake rejects out-of-range timestamps
     // instead of wrapping the shift.
-    if millis < 0 || millis > (i64::MAX >> 22) {
+    if !(0..=(i64::MAX >> 22)).contains(&millis) {
         return String::new();
     }
     (millis as u64)
@@ -882,14 +871,13 @@ async fn emit_history_status(
         }
     }
 
-    if let Some(command) = commanding_message {
-        if let Some(response) =
+    if let Some(command) = commanding_message
+        && let Some(response) =
             crate::discord::reply_embed(command, "Command — History", description).await?
         {
             *response_message = Some(response);
             return Ok(());
         }
-    }
 
     let channel_id = channel_id
         .parse::<u64>()
@@ -1140,11 +1128,10 @@ async fn archived_thread_ids(
             break;
         }
         for thread in &threads {
-            if let Some(id) = thread["id"].as_str().and_then(|id| id.parse::<u64>().ok()) {
-                if seen.insert(id) {
+            if let Some(id) = thread["id"].as_str().and_then(|id| id.parse::<u64>().ok())
+                && seen.insert(id) {
                     ids.push(id);
                 }
-            }
         }
         if !page["has_more"].as_bool().unwrap_or(false) {
             break;
@@ -1178,8 +1165,8 @@ async fn history_subject_channels(http: &Http, base: &crate::discord::ChannelInf
     if !base_is_forum && seen.insert(base.id.clone()) {
         channels.push(base.id.clone());
     }
-    if let (Ok(guild_id), Some(base_id)) = (base.guild_id.parse::<u64>(), base_id) {
-        if let Ok(threads) = http.get_guild_active_threads(GuildId::new(guild_id)).await {
+    if let (Ok(guild_id), Some(base_id)) = (base.guild_id.parse::<u64>(), base_id)
+        && let Ok(threads) = http.get_guild_active_threads(GuildId::new(guild_id)).await {
             for thread in threads.threads {
                 let belongs = thread
                     .parent_id
@@ -1190,7 +1177,6 @@ async fn history_subject_channels(http: &Http, base: &crate::discord::ChannelInf
                 }
             }
         }
-    }
     if let Some(channel_id) = base_id.map(ChannelId::new) {
         for kind in [
             ArchivedThreadKind::Public,
@@ -1299,10 +1285,7 @@ pub async fn handle_history(
                 .parse::<u64>()
                 .ok()
                 .map(|c| (c, message_id))
-        })
-        .and_then(|(channel_id, message_id)| {
-            Some((ChannelId::new(channel_id), MessageId::new(message_id)))
-        });
+        }).map(|(channel_id, message_id)| (ChannelId::new(channel_id), MessageId::new(message_id)));
     let commanding_message = if let Some((channel_id, message_id)) = commanding_message {
         http.get_message(channel_id, message_id).await.ok()
     } else {
@@ -1359,8 +1342,8 @@ pub async fn handle_history(
             } else {
                 crate::config::get().send_auto_history_status
             };
-            if enabled {
-                if let Err(send_error) = emit_history_status(
+            if enabled
+                && let Err(send_error) = emit_history_status(
                     &http,
                     &status_channel_id,
                     commanding_message.as_ref(),
@@ -1371,17 +1354,15 @@ pub async fn handle_history(
                 {
                     log(format!("Failed to send history error status: {send_error}"));
                 }
-            }
             return -1;
         }
     };
 
     let mut source_message = Message::default();
-    if let Ok(id) = base_channel.id.parse::<u64>() {
-        if id != 0 {
+    if let Ok(id) = base_channel.id.parse::<u64>()
+        && id != 0 {
             source_message.channel_id = ChannelId::new(id);
         }
-    }
     source_message.guild_id = base_channel.guild_id.parse::<u64>().ok().map(GuildId::new);
     let cfg = crate::config::get();
     // BUGFIX(review #12): resolve the source with the channel's parent and
@@ -1391,15 +1372,12 @@ pub async fn handle_history(
     if matches!(
         base_channel.kind,
         ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
-    ) {
-        if let Some(parent) = parent_id.as_deref() {
-            if let Ok(parent_info) = crate::discord::get_channel(parent).await {
-                if !parent_info.parent_id.is_empty() {
+    )
+        && let Some(parent) = parent_id.as_deref()
+            && let Ok(parent_info) = crate::discord::get_channel(parent).await
+                && !parent_info.parent_id.is_empty() {
                     category_id = Some(parent_info.parent_id);
                 }
-            }
-        }
-    }
     let channel_info = crate::downloads::SourceChannelInfo {
         parent_id,
         category_id,
@@ -1422,8 +1400,8 @@ pub async fn handle_history(
         } else {
             cfg.send_auto_history_status
         };
-        if enabled {
-            if let Err(error) = emit_history_status(
+        if enabled
+            && let Err(error) = emit_history_status(
                 &http,
                 &status_channel_id,
                 commanding_message.as_ref(),
@@ -1434,7 +1412,6 @@ pub async fn handle_history(
             {
                 log(format!("Failed to send history error status: {error}"));
             }
-        }
         return -1;
     }
     // BUGFIX: Go resolves the source-level override (falling back to the
@@ -1557,8 +1534,8 @@ pub async fn handle_history(
             }
             // BUGFIX: Go reports page progress whenever another page is
             // requested; this is independent of historyRequestDelay.
-            if log_history_status {
-                if let Some(progress) = history_progress_log_line(
+            if log_history_status
+                && let Some(progress) = history_progress_log_line(
                     before_time,
                     total_downloads,
                     total_filesize,
@@ -1566,7 +1543,6 @@ pub async fn handle_history(
                 ) {
                     log(progress);
                 }
-            }
             if cfg.history_request_delay > 0 {
                 if log_history_status {
                     log(format!(
@@ -1603,8 +1579,8 @@ pub async fn handle_history(
                 Err(error) => {
                     // Go sends an error embed to the status channel when
                     // status reporting is enabled (old/history.go:884-897).
-                    if send_status {
-                        if let Err(send_error) = emit_history_status(
+                    if send_status
+                        && let Err(send_error) = emit_history_status(
                             &http,
                             &status_channel_id,
                             commanding_message.as_ref(),
@@ -1617,7 +1593,6 @@ pub async fn handle_history(
                         {
                             log(format!("Failed to send error message:\t{send_error}"));
                         }
-                    }
                     log(format!("Error requesting messages:\t{error}"));
                     channel_status = HistoryStatus::ErrorRequesting;
                     break;
@@ -1699,16 +1674,13 @@ pub async fn handle_history(
                     .history_typing
                     .unwrap_or(cfg.history_typing)
                 && crate::discord::has_perms(&status_channel_id, Permissions::SEND_MESSAGES).await
-            {
-                if let Ok(status_channel) = status_channel_id.parse::<u64>() {
-                    if let Err(error) = http.broadcast_typing(ChannelId::new(status_channel)).await
+                && let Ok(status_channel) = status_channel_id.parse::<u64>()
+                    && let Err(error) = http.broadcast_typing(ChannelId::new(status_channel)).await
                     {
                         log(format!(
                             "Failed to broadcast history typing indicator: {error}"
                         ));
                     }
-                }
-            }
 
             total_messages += messages_to_process.len();
             let (downloads, size, duration, batch_complete) =
@@ -2425,7 +2397,7 @@ mod tests {
         let promoted = open_history_cache(channel);
         let promoted_resume = checkpoint_resume(&promoted);
 
-        crate::config::apply_configuration_paths(&*previous_cfg);
+        crate::config::apply_configuration_paths(&previous_cfg);
 
         assert!(incremental, "empty range must use incremental checkpoint");
         assert_eq!(existing.latest_archived, "100");

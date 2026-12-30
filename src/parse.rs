@@ -521,15 +521,13 @@ fn percent_decode(input: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
-                if let Ok(value) = u8::from_str_radix(hex, 16) {
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
+                && let Ok(value) = u8::from_str_radix(hex, 16) {
                     out.push(value);
                     i += 3;
                     continue;
                 }
-            }
-        }
         out.push(bytes[i]);
         i += 1;
     }
@@ -549,16 +547,14 @@ fn path_base(path: &str) -> Option<&str> {
 }
 
 fn filename_from_url(input_url: &str) -> String {
-    if let Ok(parsed) = Url::parse(input_url) {
-        if !parsed.path().is_empty() {
+    if let Ok(parsed) = Url::parse(input_url)
+        && !parsed.path().is_empty() {
             let decoded = percent_decode(parsed.path());
-            if let Some(base) = path_base(&decoded) {
-                if base != "." && base != "/" {
+            if let Some(base) = path_base(&decoded)
+                && base != "." && base != "/" {
                     return base.to_string();
                 }
-            }
         }
-    }
     let without_fragment = input_url.split('#').next().unwrap_or("");
     let without_query = without_fragment.split('?').next().unwrap_or("");
     match path_base(without_query) {
@@ -688,7 +684,7 @@ fn expand_media_url(url: &str, links: &mut HashMap<String, String>) {
             }
         }
     }
-    links.entry(url.to_string()).or_insert_with(String::new);
+    links.entry(url.to_string()).or_default();
 }
 
 // --- FxTwitter (public status API) ---
@@ -970,11 +966,10 @@ fn record_twitter_error(
 ) {
     let msg = err.to_string();
     let lower = msg.to_lowercase();
-    if lower.contains("no status found") || lower.contains("suspend") {
-        if priority.is_none() {
+    if (lower.contains("no status found") || lower.contains("suspend"))
+        && priority.is_none() {
             *priority = Some(msg.clone());
         }
-    }
     *last = Some(msg);
 }
 
@@ -1096,7 +1091,7 @@ fn ig_best_image_url(node: &Value) -> String {
                     .get("config_width")
                     .and_then(|v| v.as_i64())
                     .unwrap_or(0);
-                if best.map_or(true, |(_, best_width)| width > best_width) {
+                if best.is_none_or(|(_, best_width)| width > best_width) {
                     best = Some((resource, width));
                 }
             }
@@ -1163,11 +1158,10 @@ fn ig_parse_media(root: &Value) -> Option<IgParsed> {
             .and_then(|e| e.as_array())
         {
             for edge in edges {
-                if let Some(child) = edge.get("node") {
-                    if let Some(item) = ig_parse_node(child) {
+                if let Some(child) = edge.get("node")
+                    && let Some(item) = ig_parse_node(child) {
                         items.push(item);
                     }
-                }
             }
         }
         return Some(IgParsed {
@@ -1338,12 +1332,11 @@ pub async fn get_instagram_urls(input_url: &str) -> Result<HashMap<String, Strin
                 links.insert(item.url.clone(), filename);
             }
         }
-    } else if let Some(item) = parsed_media.items.first() {
-        if !item.url.is_empty() {
+    } else if let Some(item) = parsed_media.items.first()
+        && !item.url.is_empty() {
             let filename = format!("{shortcode} {username}");
             links.insert(item.url.clone(), filename);
         }
-    }
     if links.is_empty() {
         bail!("Instagram post contains no downloadable media");
     }
@@ -1586,9 +1579,10 @@ async fn get_flickr_url_from_photo_id_with_client(
     }
     let mut best_size = FlickrPhotoSizeObject::default();
     for size in flickr_photo.sizes.size {
-        if best_size.label.is_empty() {
-            best_size = size;
-        } else if size.width > best_size.width || size.height > best_size.height {
+        if best_size.label.is_empty()
+            || size.width > best_size.width
+            || size.height > best_size.height
+        {
             best_size = size;
         }
     }
@@ -1818,11 +1812,10 @@ pub fn get_legacy_tistory_urls(link: &str) -> Result<HashMap<String, String>> {
 pub fn get_tistory_with_cdn_urls(url: &str) -> Result<HashMap<String, String>> {
     let parsed = Url::parse(url).map_err(|e| anyhow!("unable to parse Tistory URL: {e}"))?;
     // Go reads only the first `fname` value (`val[0]`), even when it is empty.
-    if let Some((_, value)) = parsed.query_pairs().find(|(key, _)| key == "fname") {
-        if !value.is_empty() && tistory_legacy_re().is_match(&value) {
+    if let Some((_, value)) = parsed.query_pairs().find(|(key, _)| key == "fname")
+        && !value.is_empty() && tistory_legacy_re().is_match(&value) {
             return get_legacy_tistory_urls(&value);
         }
-    }
     Ok(HashMap::new())
 }
 
@@ -1870,13 +1863,12 @@ async fn get_possible_tistory_site_urls_with_client(
                     links.insert(final_url, filename.clone());
                 }
             }
-        } else if tistory_legacy_re().is_match(found_url) {
-            if let Ok(found) = get_legacy_tistory_urls(found_url) {
+        } else if tistory_legacy_re().is_match(found_url)
+            && let Ok(found) = get_legacy_tistory_urls(found_url) {
                 for final_url in found.into_keys() {
                     links.insert(final_url, filename.clone());
                 }
             }
-        }
     }
 
     if !links.is_empty() {

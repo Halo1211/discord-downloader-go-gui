@@ -320,9 +320,7 @@ fn redact_configuration_secrets(candidate: &mut Config) -> HashMap<String, bool>
     let credentials = &mut candidate.credentials;
     let mut redact = |path: &str, value: &mut String, placeholders: &[&str]| {
         let trimmed = value.trim();
-        let is_placeholder = placeholders
-            .iter()
-            .any(|placeholder| trimmed == *placeholder)
+        let is_placeholder = placeholders.contains(&trimmed)
             || trimmed.starts_with("REPLACE_WITH_");
         configured.insert(path.to_string(), !trimmed.is_empty() && !is_placeholder);
         *value = String::new();
@@ -606,27 +604,25 @@ fn install_staged_settings(
     }
 
     if let Err(err) = std::fs::rename(abs_path, &backup) {
-        if let Some(staged) = &staged_backup {
-            if let Err(restore_err) = std::fs::rename(staged, &backup) {
+        if let Some(staged) = &staged_backup
+            && let Err(restore_err) = std::fs::rename(staged, &backup) {
                 return Err(anyhow!(
                     "move current settings to backup: {err} (previous backup remains at {:?}: {restore_err})",
                     staged.display()
                 ));
             }
-        }
         return Err(anyhow!("move current settings to backup: {err}"));
     }
     if let Err(err) = std::fs::rename(temp_path, abs_path) {
         match std::fs::rename(&backup, abs_path) {
             Ok(()) => {
-                if let Some(staged) = &staged_backup {
-                    if let Err(restore_err) = std::fs::rename(staged, &backup) {
+                if let Some(staged) = &staged_backup
+                    && let Err(restore_err) = std::fs::rename(staged, &backup) {
                         return Err(anyhow!(
                             "install settings: {err} (original restored, previous backup remains at {:?}: {restore_err})",
                             staged.display()
                         ));
                     }
-                }
                 return Err(anyhow!("install settings: {err}"));
             }
             Err(rollback_err) => {
@@ -651,13 +647,13 @@ fn install_staged_settings(
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TemplateMode {
     /// Every option is `Some(sentinel)`: serialises every declared field.
-    SomeOptions,
+    Some,
     /// Every option is `None`: serialises the "absent" form of each field.
-    NoneOptions,
-    /// Like `NoneOptions`, except option-of-struct fields hold a filled
+    None,
+    /// Like `None`, except option-of-struct fields hold a filled
     /// struct, so completion can recurse into a present optional object
     /// and still tell its inner optional fields from its plain ones.
-    ExpandedOptions,
+    Expanded,
 }
 
 struct TemplateShapes {
@@ -672,9 +668,9 @@ fn template_shapes() -> TemplateShapes {
     // reflect-based iteration over every exported field including omitempty ones.
     let to_value = |mode| serde_json::to_value(template_config(mode)).unwrap_or(Value::Null);
     TemplateShapes {
-        some: to_value(TemplateMode::SomeOptions),
-        none: to_value(TemplateMode::NoneOptions),
-        expanded: to_value(TemplateMode::ExpandedOptions),
+        some: to_value(TemplateMode::Some),
+        none: to_value(TemplateMode::None),
+        expanded: to_value(TemplateMode::Expanded),
     }
 }
 
@@ -692,11 +688,10 @@ fn complete_config_value(
     // Go models `_constants` as a plain map, so a nil map completes to `{}`
     // rather than `null` (old/gui_config.go:374-380); the dashboard renders
     // the two differently.
-    if let Some(object) = completed.as_object_mut() {
-        if object.get("_constants").is_some_and(Value::is_null) {
+    if let Some(object) = completed.as_object_mut()
+        && object.get("_constants").is_some_and(Value::is_null) {
             object.insert("_constants".to_string(), Value::Object(Map::new()));
         }
-    }
     Ok(completed)
 }
 
@@ -866,17 +861,17 @@ fn check_unknown_fields(value: &Value, shape: &Value) -> std::result::Result<(),
 // ---------------------------------------------------------------------
 
 fn opt<T>(mode: TemplateMode, value: T) -> Option<T> {
-    if mode == TemplateMode::SomeOptions {
+    if mode == TemplateMode::Some {
         Some(value)
     } else {
         None
     }
 }
 
-/// Option-of-struct fields: absent in `NoneOptions`, filled in the other
+/// Option-of-struct fields: absent in `None`, filled in the other
 /// two modes so nested optionality stays distinguishable.
 fn opt_struct<T>(mode: TemplateMode, value: T) -> Option<T> {
-    if mode == TemplateMode::NoneOptions {
+    if mode == TemplateMode::None {
         None
     } else {
         Some(value)
@@ -888,8 +883,8 @@ fn opt_struct<T>(mode: TemplateMode, value: T) -> Option<T> {
 /// their true absent (`null`) shape and completion still reports them as
 /// `null` (Go returns nil for a nil pointer at any depth).
 fn expanded_inner(mode: TemplateMode) -> TemplateMode {
-    if mode == TemplateMode::ExpandedOptions {
-        TemplateMode::NoneOptions
+    if mode == TemplateMode::Expanded {
+        TemplateMode::None
     } else {
         mode
     }

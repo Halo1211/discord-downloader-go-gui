@@ -1078,15 +1078,14 @@ fn percent_decode(input: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) =
+        if bytes[index] == b'%' && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
                 (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
             {
                 out.push(high * 16 + low);
                 index += 3;
                 continue;
             }
-        }
         out.push(bytes[index]);
         index += 1;
     }
@@ -1161,8 +1160,8 @@ pub fn filename_from_url(input_url: &str) -> String {
             }
         }
     }
-    let without_fragment = input_url.splitn(2, '#').next().unwrap_or("");
-    let without_query = without_fragment.splitn(2, '?').next().unwrap_or("");
+    let without_fragment = input_url.split('#').next().unwrap_or("");
+    let without_query = without_fragment.split('?').next().unwrap_or("");
     go_path_clean(&go_path_base(without_query))
 }
 

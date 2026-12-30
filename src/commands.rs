@@ -165,11 +165,9 @@ pub fn is_bot_admin(msg: &Message, cfg: &Config) -> bool {
         .admin_channels
         .iter()
         .find(|admin| admin_channel_matches(admin, &channel_id))
-    {
-        if admin.unlock_commands.unwrap_or(false) {
+        && admin.unlock_commands.unwrap_or(false) {
             return true;
         }
-    }
     author == crate::discord::discord_user_id() || cfg.admins.iter().any(|admin| admin == &author)
 }
 
@@ -188,11 +186,10 @@ fn command_prefix_for_message(msg: &Message, cfg: &Config) -> String {
         cfg,
     );
     if resolved.matched && !resolved.blocked {
-        if let Some(prefix) = resolved.source.command_prefix.as_ref() {
-            if !prefix.is_empty() {
+        if let Some(prefix) = resolved.source.command_prefix.as_ref()
+            && !prefix.is_empty() {
                 return prefix.clone();
             }
-        }
     } else {
         for ac in &cfg.admin_channels {
             let matched = (!ac.channel_id.is_empty() && ac.channel_id == channel_id)
@@ -200,13 +197,11 @@ fn command_prefix_for_message(msg: &Message, cfg: &Config) -> String {
                     .channel_ids
                     .as_ref()
                     .is_some_and(|ids| ids.iter().any(|id| id == &channel_id));
-            if matched {
-                if let Some(prefix) = ac.command_prefix.as_ref() {
-                    if !prefix.is_empty() {
+            if matched
+                && let Some(prefix) = ac.command_prefix.as_ref()
+                    && !prefix.is_empty() {
                         return prefix.clone();
                     }
-                }
-            }
         }
     }
     cfg.command_prefix.clone()
@@ -318,7 +313,7 @@ pub(crate) fn resolve_source_for_registered_channel(
     let resolved = crate::downloads::resolve_source_for_message_with_channel_info(
         &message,
         &info,
-        &source_cfg,
+        source_cfg,
     );
     (resolved.matched && !resolved.blocked).then_some(resolved)
 }
@@ -761,12 +756,10 @@ fn resolve_numeric_history_target(
             .collect();
     }
 
-    snapshot
+    if snapshot
         .channels
         .iter()
-        .any(|channel| channel.id == target_id)
-        .then(|| vec![target_id.to_string()])
-        .unwrap_or_default()
+        .any(|channel| channel.id == target_id) { vec![target_id.to_string()] } else { Default::default() }
 }
 
 async fn resolve_history_targets(

@@ -435,26 +435,24 @@ pub async fn history_channel_snapshot_for_target(target_id: &str) -> HistoryChan
         return snapshot;
     };
     let guild_id = GuildId::new(id);
-    if let Ok(guild) = http.get_guild(guild_id).await {
-        if let Ok(channels) = http.get_channels(guild.id).await {
+    if let Ok(guild) = http.get_guild(guild_id).await
+        && let Ok(channels) = http.get_channels(guild.id).await {
             return history_snapshot_from_channels(
                 vec![guild.id.to_string()],
                 channels,
                 &std::collections::HashSet::new(),
             );
         }
-    }
     match http.get_channel(ChannelId::new(id)).await {
         Ok(Channel::Guild(channel)) => {
-            if channel.kind == ChannelType::Category {
-                if let Ok(channels) = http.get_channels(channel.guild_id).await {
+            if channel.kind == ChannelType::Category
+                && let Ok(channels) = http.get_channels(channel.guild_id).await {
                     return history_snapshot_from_channels(
                         vec![channel.guild_id.to_string()],
                         channels,
                         &std::collections::HashSet::new(),
                     );
                 }
-            }
             history_snapshot_from_channels(
                 vec![channel.guild_id.to_string()],
                 vec![channel],
@@ -618,8 +616,8 @@ pub async fn get_channel(channel_id: &str) -> Result<ChannelInfo> {
         .get_channel(ChannelId::new(id))
         .await
         .map_err(|err| anyhow!("failed to fetch channel {channel_id}: {err}"))?;
-    Ok(ChannelInfo::from_channel(channel)
-        .ok_or_else(|| anyhow!("channel {channel_id} has an unsupported channel type"))?)
+    ChannelInfo::from_channel(channel)
+        .ok_or_else(|| anyhow!("channel {channel_id} has an unsupported channel type"))
 }
 
 /// Go `getChannelErr`.
@@ -663,8 +661,8 @@ pub fn cached_role_name(
 /// Go `getServer`: state cache first, REST fallback.
 pub async fn get_server(guild_id: &str) -> Result<GuildInfo> {
     let id = parse_snowflake(guild_id, "server")?;
-    if let Some(cache) = session_cache() {
-        if let Some(guild) = cache.guild(GuildId::new(id)) {
+    if let Some(cache) = session_cache()
+        && let Some(guild) = cache.guild(GuildId::new(id)) {
             return Ok(GuildInfo {
                 id: guild.id.to_string(),
                 name: guild.name.clone(),
@@ -679,7 +677,6 @@ pub async fn get_server(guild_id: &str) -> Result<GuildInfo> {
                     .collect(),
             });
         }
-    }
     let http = session_http().ok_or_else(|| anyhow!("Discord session is not initialized"))?;
     let guild = http
         .get_guild(GuildId::new(id))
@@ -689,9 +686,7 @@ pub async fn get_server(guild_id: &str) -> Result<GuildInfo> {
         id: guild.id.to_string(),
         name: guild.name,
         emojis: guild
-            .emojis
-            .into_iter()
-            .map(|(_, emoji)| GuildEmoji {
+            .emojis.into_values().map(|emoji| GuildEmoji {
                 id: emoji.id.to_string(),
                 name: emoji.name,
                 animated: emoji.animated,
@@ -715,11 +710,10 @@ pub async fn get_server_label(server_id: &str) -> String {
     if server_id.is_empty() {
         return display_label;
     }
-    if let Ok(guild) = get_server(server_id).await {
-        if !guild.name.is_empty() {
+    if let Ok(guild) = get_server(server_id).await
+        && !guild.name.is_empty() {
             display_label = guild.name;
         }
-    }
     display_label
 }
 
@@ -727,15 +721,12 @@ pub async fn get_server_label(server_id: &str) -> String {
 /// channel is unnamed/nested.
 fn category_label_for(channel: Option<&ChannelInfo>, parent: Option<&ChannelInfo>) -> String {
     let mut display_label = "Category".to_string();
-    if let Some(channel) = channel {
-        if !channel.parent_id.is_empty() {
-            if let Some(parent) = parent {
-                if !parent.name.is_empty() {
+    if let Some(channel) = channel
+        && !channel.parent_id.is_empty()
+            && let Some(parent) = parent
+                && !parent.name.is_empty() {
                     display_label = parent.name.clone();
                 }
-            }
-        }
-    }
     display_label
 }
 
@@ -891,7 +882,7 @@ pub fn discord_timestamp_to_snowflake(format: &str, timestamp: &str) -> String {
     };
 
     let milliseconds = local.timestamp_millis().saturating_sub(DISCORD_EPOCH);
-    if milliseconds < 0 || milliseconds > (i64::MAX >> 22) {
+    if !(0..=(i64::MAX >> 22)).contains(&milliseconds) {
         return String::new();
     }
     match milliseconds.checked_shl(22) {
@@ -1119,20 +1110,16 @@ pub async fn channel_display(channel_id: &str) -> (String, String) {
         | ChannelType::NewsThread
         | ChannelType::PrivateThread
         | ChannelType::PublicThread => {
-            if !channel.guild_id.is_empty() {
-                if let Ok(guild) = get_server(&channel.guild_id).await {
-                    if !guild.name.is_empty() {
+            if !channel.guild_id.is_empty()
+                && let Ok(guild) = get_server(&channel.guild_id).await
+                    && !guild.name.is_empty() {
                         source_name = guild.name;
                     }
-                }
-            }
-            if !channel.parent_id.is_empty() {
-                if let Ok(parent) = get_channel(&channel.parent_id).await {
-                    if !parent.name.is_empty() {
+            if !channel.parent_id.is_empty()
+                && let Ok(parent) = get_channel(&channel.parent_id).await
+                    && !parent.name.is_empty() {
                         source_channel_name = format!("{} - {}", parent.name, source_channel_name);
                     }
-                }
-            }
         }
         ChannelType::Private => source_name = "Direct Messages".to_string(),
         ChannelType::GroupDm => source_name = "Group Messages".to_string(),
@@ -1370,17 +1357,16 @@ pub async fn data_keys_discord_message(input: &str, message: &Message) -> String
             ));
             keys.push(("{{serverID}}".to_string(), channel.guild_id.clone()));
 
-            if !channel.guild_id.is_empty() {
-                if let Ok(server) = get_server(&channel.guild_id).await {
+            if !channel.guild_id.is_empty()
+                && let Ok(server) = get_server(&channel.guild_id).await {
                     keys.push((
                         "{{serverName}}".to_string(),
                         common::clear_path_illegal_chars(&server.name),
                     ));
                 }
-            }
 
-            if !channel.parent_id.is_empty() {
-                if let Ok(parent) = get_channel(&channel.parent_id).await {
+            if !channel.parent_id.is_empty()
+                && let Ok(parent) = get_channel(&channel.parent_id).await {
                     if parent.is_category() {
                         keys.push(("{{categoryID}}".to_string(), parent.id.clone()));
                         keys.push((
@@ -1409,18 +1395,16 @@ pub async fn data_keys_discord_message(input: &str, message: &Message) -> String
                             "{{forumName}}".to_string(),
                             common::clear_path_illegal_chars(&parent.name),
                         ));
-                        if !parent.parent_id.is_empty() {
-                            if let Ok(category) = get_channel(&parent.parent_id).await {
+                        if !parent.parent_id.is_empty()
+                            && let Ok(category) = get_channel(&parent.parent_id).await {
                                 keys.push(("{{categoryID}}".to_string(), category.id.clone()));
                                 keys.push((
                                     "{{categoryName}}".to_string(),
                                     common::clear_path_illegal_chars(&category.name),
                                 ));
                             }
-                        }
                     }
                 }
-            }
         }
 
         result = apply_keys(&result, &keys);
@@ -1604,8 +1588,8 @@ pub fn write_constants_cache() {
         ));
         return;
     };
-    if path.exists() {
-        if let Err(err) = std::fs::remove_file(&path) {
+    if path.exists()
+        && let Err(err) = std::fs::remove_file(&path) {
             common::log_line(&common::lg(
                 "Constants",
                 "",
@@ -1613,7 +1597,6 @@ pub fn write_constants_cache() {
                 format!("Encountered error deleting cache file:\t{err}"),
             ));
         }
-    }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -1927,14 +1910,13 @@ fn random_colour() -> u32 {
 fn member_colour(guild: &Guild, member: &serenity::all::Member) -> Option<u32> {
     let mut best: Option<(u16, u32)> = None;
     for role_id in &member.roles {
-        if let Some(role) = guild.roles.get(role_id) {
-            if role.colour.0 != 0 {
+        if let Some(role) = guild.roles.get(role_id)
+            && role.colour.0 != 0 {
                 match best {
                     Some((position, _)) if position >= role.position => {}
                     _ => best = Some((role.position, role.colour.0)),
                 }
             }
-        }
     }
     best.map(|(_, colour)| colour)
 }
@@ -1967,11 +1949,10 @@ pub async fn get_embed_color(channel_id: &str) -> u32 {
     if let Some(colour) = colour {
         let lower = colour.to_ascii_lowercase();
         if lower == "role" || lower == "user" {
-            if !user_id.is_empty() {
-                if let Some(value) = bot_member_colour(channel_id).await {
+            if !user_id.is_empty()
+                && let Some(value) = bot_member_colour(channel_id).await {
                     return value;
                 }
-            }
             return random_colour();
         }
         if lower == "random" || lower == "rand" {
@@ -1987,15 +1968,12 @@ pub async fn get_embed_color(channel_id: &str) -> u32 {
         }
     }
 
-    if !user_id.is_empty() {
-        if let Ok(channel) = get_channel(channel_id).await {
-            if !channel.is_dm() {
-                if let Some(value) = bot_member_colour(channel_id).await {
+    if !user_id.is_empty()
+        && let Ok(channel) = get_channel(channel_id).await
+            && !channel.is_dm()
+                && let Some(value) = bot_member_colour(channel_id).await {
                     return value;
                 }
-            }
-        }
-    }
 
     random_colour()
 }

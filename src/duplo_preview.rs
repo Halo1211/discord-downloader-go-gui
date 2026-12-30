@@ -309,11 +309,10 @@ fn bounded_reader<'a>(
     // the case where magic-byte guessing found nothing (e.g. a corrupt
     // `.png` is Invalid, while an unrecognised extension stays
     // Unsupported).
-    if reader.format().is_none() {
-        if let Ok(format) = image::ImageFormat::from_path(path) {
+    if reader.format().is_none()
+        && let Ok(format) = image::ImageFormat::from_path(path) {
             reader.set_format(format);
         }
-    }
     reader.limits(bounded_limits());
     Ok(reader)
 }

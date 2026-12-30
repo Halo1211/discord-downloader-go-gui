@@ -1517,9 +1517,7 @@ pub fn redact_configuration_for_output(candidate: &mut Config) -> HashMap<String
         let credentials = &mut candidate.credentials;
         let mut redact = |path: &str, value: &mut String, placeholders: &[&str]| {
             let trimmed = value.trim();
-            let is_placeholder = placeholders
-                .iter()
-                .any(|placeholder| trimmed == *placeholder);
+            let is_placeholder = placeholders.contains(&trimmed);
             configured.insert(path.to_string(), !trimmed.is_empty() && !is_placeholder);
             *value = String::new();
         };
@@ -1979,11 +1977,10 @@ impl Config {
             if channel_id == item.channel_id {
                 return true;
             }
-            if let Some(channel_ids) = &item.channel_ids {
-                if common::string_in_slice(channel_id, channel_ids) {
+            if let Some(channel_ids) = &item.channel_ids
+                && common::string_in_slice(channel_id, channel_ids) {
                     return true;
                 }
-            }
         }
         false
     }
@@ -2020,15 +2017,14 @@ fn validate_source(warnings: &mut Vec<String>, label: String, source: &Source) {
             "{label} is enabled for saving but has an empty destination"
         ));
     }
-    if let Some(filters) = &source.filters {
-        if let Some(domains) = &filters.allowed_domains {
+    if let Some(filters) = &source.filters
+        && let Some(domains) = &filters.allowed_domains {
             for domain in domains {
                 if domain.trim().is_empty() {
                     warnings.push(format!("{label} contains an empty allowed domain"));
                 }
             }
         }
-    }
 }
 
 /// Validation warnings for a configuration snapshot (Go
@@ -2537,7 +2533,7 @@ fn read_wizard_line(prompt: &str) -> Option<String> {
     let mut line = String::new();
     match std::io::stdin().read_line(&mut line) {
         Ok(0) | Err(_) => None,
-        Ok(_) => Some(line.replace('\n', "").replace('\r', "")),
+        Ok(_) => Some(line.replace(['\n', '\r'], "")),
     }
 }
 

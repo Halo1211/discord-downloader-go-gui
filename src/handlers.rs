@@ -77,11 +77,10 @@ pub async fn message_filter_allows_message_content(
             }
         }
     }
-    if let Some(users) = filters.blocked_users.as_ref() {
-        if common::string_in_slice(author_id, users) {
+    if let Some(users) = filters.blocked_users.as_ref()
+        && common::string_in_slice(author_id, users) {
             return false;
         }
-    }
     if let Some(phrases) = filters.allowed_phrases.as_ref() {
         let mut matched = false;
         for phrase in phrases {
@@ -94,11 +93,10 @@ pub async fn message_filter_allows_message_content(
             return false;
         }
     }
-    if let Some(users) = filters.allowed_users.as_ref() {
-        if !common::string_in_slice(author_id, users) {
+    if let Some(users) = filters.allowed_users.as_ref()
+        && !common::string_in_slice(author_id, users) {
             return false;
         }
-    }
     // Role allow/block checks: fetch member from session when roles are
     // unavailable, mirroring Go's fetch-then-fail-closed logic (handlers.go:52-57).
     if filters.blocked_roles.is_some() || filters.allowed_roles.is_some() {
@@ -122,22 +120,20 @@ pub async fn message_filter_allows_message_content(
             }
         };
         let role_ids: Vec<String> = roles.iter().map(|role| role.to_string()).collect();
-        if let Some(blocked) = filters.blocked_roles.as_ref() {
-            if blocked
+        if let Some(blocked) = filters.blocked_roles.as_ref()
+            && blocked
                 .iter()
                 .any(|role| role_ids.iter().any(|id| id == role))
             {
                 return false;
             }
-        }
-        if let Some(allowed) = filters.allowed_roles.as_ref() {
-            if !allowed
+        if let Some(allowed) = filters.allowed_roles.as_ref()
+            && !allowed
                 .iter()
                 .any(|role| role_ids.iter().any(|id| id == role))
             {
                 return false;
             }
-        }
     }
     true
 }
@@ -152,15 +148,14 @@ pub(crate) fn append_source_log_line(
         return Ok(false);
     }
     let _guard = SOURCE_LOG_MU.lock().unwrap_or_else(|e| e.into_inner());
-    if filter_duplicates {
-        if let Ok(contents) = fs::read_to_string(path) {
+    if filter_duplicates
+        && let Ok(contents) = fs::read_to_string(path) {
             let haystack = format!("{contents}\n");
             let needle = format!("{line}\n");
             if haystack.contains(&needle) {
                 return Ok(false);
             }
         }
-    }
     use std::io::Write;
     // Go opens the log `0600` and does not create missing directories
     // (old/handlers.go:85-113); a bad destination is reported to the caller.
@@ -221,14 +216,13 @@ async fn source_channel_info(
         channel.kind,
         ChannelType::PublicThread | ChannelType::PrivateThread | ChannelType::NewsThread
     );
-    if is_thread {
-        if let Ok(parent) = crate::discord::get_channel(&channel.parent_id).await {
+    if is_thread
+        && let Ok(parent) = crate::discord::get_channel(&channel.parent_id).await {
             // Go sets categoryID = parent.ParentID even when it is empty
             // (old/config.go:1653-1658); Some("") must not fall back to the
             // thread's parent channel id in the resolver.
             info.category_id = Some(parent.parent_id);
         }
-    }
     info
 }
 fn sanitize_for_log(value: &str) -> String {
@@ -354,14 +348,13 @@ async fn build_log_message_path(
     }
 
     let mut filename = format!("{}.txt", msg.channel_id);
-    if let Some(fmt) = log_cfg.filename_format.as_ref() {
-        if !fmt.is_empty() {
+    if let Some(fmt) = log_cfg.filename_format.as_ref()
+        && !fmt.is_empty() {
             filename = crate::discord::data_keys_discord_message(fmt, msg).await;
             if !filename.contains('.') {
                 filename.push_str(".txt");
             }
         }
-    }
     filename = common::safe_path_component(&common::clear_source_log_field(&filename, log_cfg));
     match common::safe_path_under_base(&save_path, &[&filename]) {
         Ok(path) => Some(path),
@@ -791,7 +784,7 @@ fn message_from_update_event(event: &MessageUpdateEvent) -> Option<Message> {
     let author = event
         .author
         .clone()
-        .unwrap_or_else(|| serenity::model::user::User::default());
+        .unwrap_or_default();
     let content = event.content.clone().unwrap_or_default();
     let timestamp = event.timestamp.unwrap_or_else(|| event.id.created_at());
     let mut msg = Message::default();

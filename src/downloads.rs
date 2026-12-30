@@ -269,8 +269,8 @@ fn append_embed_links(
                 time,
             });
         }
-        if let Some(image) = &embed.image {
-            if !image.url.is_empty() {
+        if let Some(image) = &embed.image
+            && !image.url.is_empty() {
                 links.push(FileItem {
                     link: image.url.clone(),
                     filename: String::new(),
@@ -278,9 +278,8 @@ fn append_embed_links(
                     time,
                 });
             }
-        }
-        if let Some(video) = &embed.video {
-            if !video.url.is_empty() {
+        if let Some(video) = &embed.video
+            && !video.url.is_empty() {
                 links.push(FileItem {
                     link: video.url.clone(),
                     filename: String::new(),
@@ -288,7 +287,6 @@ fn append_embed_links(
                     time,
                 });
             }
-        }
     }
 }
 
@@ -585,7 +583,7 @@ pub fn resolve_source_for_message_with_channel_info(
     if let Some(all) = &cfg.all {
         if blocked(&cfg.all_blacklist_channels, &[&channel, parent])
             || (!category.is_empty()
-                && blocked(&cfg.all_blacklist_categories, &[&category, &channel]))
+                && blocked(&cfg.all_blacklist_categories, &[category, &channel]))
             || (!guild.is_empty() && blocked(&cfg.all_blacklist_servers, &[&guild]))
             || blocked(&cfg.all_blacklist_users, &[&user])
         {
@@ -783,13 +781,11 @@ fn response_retry_after(headers: &reqwest::header::HeaderMap) -> Duration {
             .ok()
             .map(|date| date.with_timezone(&Utc))
             .or_else(|| parse_http_retry_date(value));
-        if let Some(retry_time) = retry_time {
-            if let Ok(delay) = retry_time.signed_duration_since(Utc::now()).to_std() {
-                if !delay.is_zero() {
+        if let Some(retry_time) = retry_time
+            && let Ok(delay) = retry_time.signed_duration_since(Utc::now()).to_std()
+                && !delay.is_zero() {
                     return delay;
                 }
-            }
-        }
     }
     Duration::ZERO
 }
@@ -1278,29 +1274,24 @@ fn expand_download_template(
     let mut channel_name = channel_id.clone();
     let mut category_id = channel_id.clone();
     let mut category_name = channel_id.clone();
-    if !channel_id.is_empty() {
-        if let Some(channel) = crate::discord::cached_channel_info(&channel_id) {
+    if !channel_id.is_empty()
+        && let Some(channel) = crate::discord::cached_channel_info(&channel_id) {
             if !channel.name.is_empty() {
                 channel_name = channel.name;
             }
             category_id = channel.parent_id.clone();
-            if !category_id.is_empty() {
-                if let Some(category) = crate::discord::cached_channel_info(&category_id) {
-                    if !category.name.is_empty() {
+            if !category_id.is_empty()
+                && let Some(category) = crate::discord::cached_channel_info(&category_id)
+                    && !category.name.is_empty() {
                         category_name = category.name;
                     }
-                }
-            }
         }
-    }
     let mut server_name = guild_id.clone();
-    if !guild_id.is_empty() {
-        if let Some(name) = crate::discord::cached_guild_name(&guild_id) {
-            if !name.is_empty() {
+    if !guild_id.is_empty()
+        && let Some(name) = crate::discord::cached_guild_name(&guild_id)
+            && !name.is_empty() {
                 server_name = name;
             }
-        }
-    }
     let domain = hostname(&request.input_url).unwrap_or_else(|_| "unknown".to_string());
     let message_content = message.map(|m| m.content.clone()).unwrap_or_default();
     let clean = |value: String| {
@@ -1502,11 +1493,10 @@ fn subfolder_components(source: &Source, kind: &str, request: &DownloadRequest) 
         // BUGFIX: Go falls back to SubfoldersFallback when a template could
         // not be resolved (it still contains {{...}}); the port silently
         // created a literal "{{...}}" directory instead.
-        if formatted.contains("{{") && formatted.contains("}}") {
-            if let Some(fallback) = source.subfolders_fallback.as_deref() {
+        if formatted.contains("{{") && formatted.contains("}}")
+            && let Some(fallback) = source.subfolders_fallback.as_deref() {
                 return fallback.iter().map(|folder| format(folder)).collect();
             }
-        }
         components.push(formatted);
     }
     components
@@ -1634,8 +1624,8 @@ fn log_link_result(source: &Source, request: &DownloadRequest, result: &Download
     let mut subfolders: Vec<String> = Vec::new();
     for component in log.subfolders.as_deref().unwrap_or_default().iter() {
         let rendered = common::clear_source_log_field(&expand(component), log);
-        if rendered.contains("{{") && rendered.contains("}}") {
-            if let Some(fallback) = log.subfolders_fallback.as_ref() {
+        if rendered.contains("{{") && rendered.contains("}}")
+            && let Some(fallback) = log.subfolders_fallback.as_ref() {
                 subfolders.clear();
                 for subfolder in fallback {
                     let rendered = common::clear_source_log_field(&expand(subfolder), log);
@@ -1643,7 +1633,6 @@ fn log_link_result(source: &Source, request: &DownloadRequest, result: &Download
                 }
                 break;
             }
-        }
         subfolders.push(common::safe_path_component(&rendered));
     }
     for component in subfolders {
@@ -1660,15 +1649,14 @@ fn log_link_result(source: &Source, request: &DownloadRequest, result: &Download
         filename.push_str(".txt");
     }
     path.push(filename);
-    if let Some(parent) = path.parent() {
-        if let Err(error) = fs::create_dir_all(parent) {
+    if let Some(parent) = path.parent()
+        && let Err(error) = fs::create_dir_all(parent) {
             tracing::warn!(
                 "Unable to create download log directory {}: {error}",
                 parent.display()
             );
             return;
         }
-    }
     // BUGFIX(review3 #11): reuse the shared append helper so the duplicate
     // check also covers the final record (Go appends "\n" to the haystack)
     // and concurrent appends from real-time/history downloads are serialized
@@ -1889,15 +1877,14 @@ async fn perform_download_inner(mut request: DownloadRequest) -> DownloadOutcome
             break;
         }
     }
-    if should_log_download_error(&request.source, last.status, &config) {
-        if let Some(error) = last.error.as_deref() {
+    if should_log_download_error(&request.source, last.status, &config)
+        && let Some(error) = last.error.as_deref() {
             tracing::warn!(
                 "Download {}: {} ({error})",
                 request.input_url,
                 last.status.label()
             );
         }
-    }
     last
 }
 
@@ -2021,12 +2008,11 @@ async fn try_download(
     }
 
     let mut ext = extension(&filename);
-    if ext.is_empty() {
-        if let Some(suggested) = mime_extension(&content.mime) {
+    if ext.is_empty()
+        && let Some(suggested) = mime_extension(&content.mime) {
             filename.push_str(suggested);
             ext = suggested.to_string();
         }
-    }
     // BUGFIX(review-2026-12): Go normalizes these JPEG aliases before
     // evaluating extension filters and content-type overrides.
     let jpeg_alias = normalize_jpeg_extension(&mut ext);
@@ -2063,11 +2049,10 @@ async fn try_download(
     if !permitted_type {
         return DownloadOutcome::status(DownloadStatus::SkippedUnpermittedType);
     }
-    if let Some(message) = request.message.as_deref() {
-        if !reaction_filter_passes(message, request.source.filters.as_ref()) {
+    if let Some(message) = request.message.as_deref()
+        && !reaction_filter_passes(message, request.source.filters.as_ref()) {
             return DownloadOutcome::status(DownloadStatus::SkippedUnpermittedReaction);
         }
-    }
 
     // Duplicate Image Filter (Go's Duplo block). BUGFIX(review3 #6): the
     // perceptual duplicate check was entirely absent, so `duplo` and
@@ -2100,15 +2085,14 @@ async fn try_download(
                     matches.sort_by(|left, right| {
                         left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal)
                     });
-                    if let Some(score) = matches.first() {
-                        if *score < duplo_threshold {
+                    if let Some(score) = matches.first()
+                        && *score < duplo_threshold {
                             tracing::info!(
                                 "Duplicate detected (Score of {score}) found at {}",
                                 request.input_url
                             );
                             return true;
                         }
-                    }
                     catalog.add(download_id, hash);
                     false
                 });
@@ -2241,14 +2225,13 @@ async fn try_download(
         user_id,
     };
     if let Err(error) = database::db_insert_download(&record) {
-        if save {
-            if let Err(remove_error) = fs::remove_file(&output) {
+        if save
+            && let Err(remove_error) = fs::remove_file(&output) {
                 tracing::warn!(
                     "Failed to remove untracked download {}: {remove_error}",
                     output.display()
                 );
             }
-        }
         return DownloadOutcome::error(DownloadStatus::FailedDatabase, error);
     }
     // The record is persisted: keep the reserved perceptual hash.
@@ -2258,18 +2241,17 @@ async fn try_download(
 
     drop(_guard);
     if !request.emoji {
-        maybe_react(&request).await;
+        maybe_react(request).await;
     }
 
     // BUGFIX(review #10): forwarding to configured channels was never
     // implemented even though the GUI exposes the settings.
     if !request.history && !request.emoji {
         let mut channels: Vec<String> = Vec::new();
-        if let Some(channel) = request.source.send_file_to_channel.as_ref() {
-            if !channel.is_empty() {
+        if let Some(channel) = request.source.send_file_to_channel.as_ref()
+            && !channel.is_empty() {
                 channels.push(channel.clone());
             }
-        }
         if let Some(extra) = request.source.send_file_to_channels.as_ref() {
             for channel in extra {
                 if !channel.is_empty() && !channels.iter().any(|existing| existing == channel) {
@@ -2285,7 +2267,7 @@ async fn try_download(
                 .map(|caption| {
                     expand_download_template(
                         caption,
-                        &request,
+                        request,
                         &content_kind,
                         &stored_filename,
                         false,
@@ -2356,17 +2338,15 @@ pub fn reaction_type_for(reaction: &str) -> ReactionType {
     let id = parts.next().unwrap_or_default();
     let name = parts.next().unwrap_or_default();
     let animated = parts.next().is_some_and(|prefix| prefix == "a");
-    if !name.is_empty() {
-        if let Ok(id) = id.parse::<u64>() {
-            if id != 0 {
+    if !name.is_empty()
+        && let Ok(id) = id.parse::<u64>()
+            && id != 0 {
                 return ReactionType::Custom {
                     animated,
                     id: serenity::model::id::EmojiId::new(id),
                     name: Some(name.to_string()),
                 };
             }
-        }
-    }
     ReactionType::Unicode(reaction.to_string())
 }
 
@@ -3109,7 +3089,7 @@ mod tests {
     #[test]
     fn duplo_hash_and_reservation_round_trip() {
         let _guard = crate::common::test_support::lock_global_state();
-        let previous_catalog = database::with_duplo_catalog(|catalog| std::mem::take(catalog));
+        let previous_catalog = database::with_duplo_catalog(std::mem::take);
         database::with_duplo_catalog(|catalog| *catalog = Some(database::DuploCatalog::new()));
 
         let mut image = image::RgbaImage::new(16, 16);

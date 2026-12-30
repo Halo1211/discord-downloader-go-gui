@@ -340,12 +340,11 @@ async fn serve_media(state: Arc<Mutex<FakeState>>, path: String) -> Response {
     let Some(fixture) = fixture else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if let Some(gate) = &fixture.gate {
-        if gate.active.swap(false, Ordering::SeqCst) {
+    if let Some(gate) = &fixture.gate
+        && gate.active.swap(false, Ordering::SeqCst) {
             gate.arrived.add_permits(1);
             let _ = gate.release.acquire().await;
         }
-    }
     let status =
         StatusCode::from_u16(fixture.status.load(Ordering::SeqCst)).unwrap_or(StatusCode::OK);
     let body = (*fixture.body).clone();

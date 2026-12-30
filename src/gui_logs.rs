@@ -105,10 +105,7 @@ impl GuiLogBuffer {
 
         let mut inner = self.inner.write();
         let mut pending = plain;
-        loop {
-            let Some(pos) = pending.find('\n') else {
-                break;
-            };
+        while let Some(pos) = pending.find('\n') {
             // `pos` indexes the ASCII '\n', so `..pos` is a char boundary.
             let line: String = pending.drain(..pos).collect();
             // Drop the newline itself; push_line handles a trailing '\r'.
